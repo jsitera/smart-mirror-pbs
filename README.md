@@ -171,12 +171,15 @@ do `$D/hf` a další je vezmou odtud.
 ```bash
 ~/smart-mirror-pbs/llm-odeslat.sh --zcu               # fronta zcu (přednost na L40 a L40S)
 ~/smart-mirror-pbs/llm-odeslat.sh --pocet 3           # tři úlohy, každá jedna karta
-~/smart-mirror-pbs/llm-odeslat.sh --walltime 4:00:00  # výchozí 12:00:00
+~/smart-mirror-pbs/llm-odeslat.sh --walltime 8:00:00  # výchozí 4:00:00
 ~/smart-mirror-pbs/llm-odeslat.sh --zcu --nanecisto   # jen vypíše qsub
 ```
 
 Úloha chce jednu GPU od Ampere výš s aspoň 45 GB paměti (A40, L40, L40S, A100
-80GB, H100), 8 CPU, 64 GB RAM a 100 GB scratch. Model má kontext 81920 tokenů
+80GB, H100), 4 CPU, 32 GB RAM, 20 GB scratch a 4 hodiny. Je to záměrně málo, ať se
+úloha dřív spustí. Start trvá kolem 10 minut a posledních 15 minut už úloha
+nedostává nové dotazy, takže kratší walltime než 2 h se nevyplatí. GPU úlohu
+`llm-odeslat.sh` neodešle, dokud není hotový převod obrazu (`--pull-only`). Model má kontext 81920 tokenů
 stejně jako karta na sulis163 a na 40GB kartu by se s ním nevešel. Jiný adresář dat:
 `LLM_DIR=… llm-odeslat.sh`.
 

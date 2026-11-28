@@ -21,8 +21,11 @@
 #PBS -N llm-pracovnik
 # 45 GB karty: váhy 31 GB a kontext 80k (jako karta 1 na sulis163, proxy je nerozlišuje);
 # A40, L40, L40S, A100 80GB, H100; compute_80 = Ampere a novější
-#PBS -l select=1:ncpus=8:ngpus=1:gpu_mem=45gb:gpu_cap=compute_80:mem=64gb:scratch_local=100gb
-#PBS -l walltime=12:00:00
+# Jinak skromně, ať se úloha dřív vejde: 4 CPU stačí vLLM s jednou kartou, RAM 32 GB
+# (kontejner na sulis163 jede s limitem 18 GB), scratch jen cache a tmp (váhy jsou na
+# storage, převod obrazu dělá --pull-only).
+#PBS -l select=1:ncpus=4:ngpus=1:gpu_mem=45gb:gpu_cap=compute_80:mem=32gb:scratch_local=20gb
+#PBS -l walltime=4:00:00
 #PBS -j oe
 
 IMAGE=ghcr.io/jsitera/smart-mirror-llm

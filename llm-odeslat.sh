@@ -7,7 +7,7 @@
 #   llm-odeslat.sh [--zcu] [--walltime H:MM:SS] [--pocet N] [--pull-only] [--nanecisto]
 #
 #   --zcu         fronta zcu (přednostní přístup ke kartám L40 a L40S)
-#   --walltime    délka úlohy, výchozí 12:00:00
+#   --walltime    délka úlohy, výchozí 4:00:00 (kratší se dřív spustí)
 #   --pocet N     N stejných úloh najednou (každá jedna karta), výchozí 1
 #   --pull-only   jen převod obrazu na SIF, bez GPU (poprvé a po změně tagu)
 #   --nanecisto   vypíše příkazy qsub, nic neodešle
@@ -18,7 +18,7 @@ set -euo pipefail
 
 FRONTA_ZCU=zcu   # jméno fronty ZČU v PBS (ověřit: qstat -Q)
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-WALLTIME=12:00:00
+WALLTIME=4:00:00
 POCET=1
 ZCU=
 PULL=
@@ -45,6 +45,14 @@ done
 [[ $WALLTIME =~ ^([0-9]+):([0-5][0-9]):([0-5][0-9])$ ]] || napoveda "walltime musí být H:MM:SS"
 SEKUND=$(( 10#${BASH_REMATCH[1]} * 3600 + 10#${BASH_REMATCH[2]} * 60 + 10#${BASH_REMATCH[3]} ))
 [[ $POCET =~ ^[1-9][0-9]*$ ]] || napoveda "--pocet musí být kladné číslo"
+
+# GPU úloha má malý scratch a obraz si nepřevádí: bez SIF nejdřív --pull-only
+DATA=${LLM_DIR:-/storage/plzen1/home/$USER/smart-mirror-llm}
+TAG=$(sed -n 's/^IMAGE_TAG=//p' "$REPO/llm-pracovnik.sh")
+if [ -z "$PULL" ] && [ ! -f "$DATA/smart-mirror-llm-$TAG.sif" ]; then
+    echo "llm-odeslat.sh: chybí $DATA/smart-mirror-llm-$TAG.sif, nejdřív llm-odeslat.sh --pull-only" >&2
+    [ -n "$NANECISTO" ] || exit 1
+fi
 
 PROMENNE="LLM_REPO=$REPO,LLM_WALLTIME_S=$SEKUND"
 [ -n "${LLM_DIR:-}" ] && PROMENNE+=",LLM_DIR=$LLM_DIR"
