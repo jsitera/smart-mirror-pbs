@@ -175,8 +175,9 @@ do `$D/hf` a další je vezmou odtud.
 ~/smart-mirror-pbs/llm-odeslat.sh --zcu --nanecisto   # jen vypíše qsub
 ```
 
-Úloha chce jednu GPU od Ampere výš se 40 GB paměti (A40, A100, L40, L40S,
-H100), 8 CPU, 64 GB RAM a 100 GB scratch. Jiný adresář dat:
+Úloha chce jednu GPU od Ampere výš s aspoň 45 GB paměti (A40, L40, L40S, A100
+80GB, H100), 8 CPU, 64 GB RAM a 100 GB scratch. Model má kontext 81920 tokenů
+stejně jako karta na sulis163 a na 40GB kartu by se s ním nevešel. Jiný adresář dat:
 `LLM_DIR=… llm-odeslat.sh`.
 
 Co se děje a kde:

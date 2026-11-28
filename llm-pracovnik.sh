@@ -19,8 +19,9 @@
 # Log: $LLM_DIR/job-<číslo>.log; ukončení: qdel <jobid>
 #
 #PBS -N llm-pracovnik
-# 40 GB karty: váhy 31 GB a kontext 32k; compute_80 = Ampere a novější (A40, A100, L40, L40S, H100)
-#PBS -l select=1:ncpus=8:ngpus=1:gpu_mem=40gb:gpu_cap=compute_80:mem=64gb:scratch_local=100gb
+# 45 GB karty: váhy 31 GB a kontext 80k (jako karta 1 na sulis163, proxy je nerozlišuje);
+# A40, L40, L40S, A100 80GB, H100; compute_80 = Ampere a novější
+#PBS -l select=1:ncpus=8:ngpus=1:gpu_mem=45gb:gpu_cap=compute_80:mem=64gb:scratch_local=100gb
 #PBS -l walltime=12:00:00
 #PBS -j oe
 
@@ -28,6 +29,8 @@ IMAGE=ghcr.io/jsitera/smart-mirror-llm
 IMAGE_TAG=sha-40ca40f
 TUNEL_CIL=llm-tunel@sulis163.zcu.cz
 TUNEL_PORT=2222
+# stejně jako smart_mirror_llm_max_model_len (deploy/ansible/roles/smart-mirror/defaults)
+KONTEXT=81920
 
 # pbs__<úloha>__<uzel>__<karta>__<konec epoch>.sock; vzor hlídá proxy (proxy/pracovnici.py)
 jmeno_socketu() {   # PBS_JOBID fqdn_uzlu jmeno_karty konec_epoch
@@ -100,7 +103,7 @@ VLLM_SOCK=$SOCKDIR/vllm.sock
 ENVFILE=$SCRATCHDIR/env-llm
 RUN=(singularity run --nv --cleanenv --env-file "$ENVFILE" --home "$SCRATCHDIR/home"
      -B "$LLM_DIR/hf:/data/hf" -B "$SOCKDIR" -B "$SCRATCHDIR/tmp:/tmp"
-     --env "LLM_UDS=$VLLM_SOCK,HF_HOME=/data/hf,VLLM_CACHE_ROOT=$SCRATCHDIR/vllm-cache,XDG_CACHE_HOME=/tmp/.cache,TRITON_CACHE_DIR=/tmp/triton,VLLM_HOST_IP=127.0.0.1,GLOO_SOCKET_IFNAME=lo"
+     --env "LLM_UDS=$VLLM_SOCK,LLM_MAX_MODEL_LEN=$KONTEXT,HF_HOME=/data/hf,VLLM_CACHE_ROOT=$SCRATCHDIR/vllm-cache,XDG_CACHE_HOME=/tmp/.cache,TRITON_CACHE_DIR=/tmp/triton,VLLM_HOST_IP=127.0.0.1,GLOO_SOCKET_IFNAME=lo"
      "$SIF")
 TUNEL=(ssh -N -i "$LLM_DIR/tunel_klic" -p "$TUNEL_PORT"
        -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3
