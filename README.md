@@ -6,6 +6,9 @@ přes Singularity stejný image jako v Kubernetes,
 `ghcr.io/jsitera/smart-mirror`. Stránka se pak otevře v Chrome na notebooku
 přes SSH tunel.
 
+Druhé použití: pracovník s Qwen3.8 pro proxy na sulis163, viz
+[Qwen3.8 pracovník](#qwen38-pracovník-pro-proxy-na-sulis163).
+
 Tohle repo obsahuje jen spouštěcí část. Zdrojový kód serveru a image je
 v soukromém repu, sem se kopíruje při každé změně tagu image.
 
@@ -120,6 +123,77 @@ qdel <jobid>
   si vyžádá nový odkaz, pokračuje od místa, kde skončila, a kontroluje
   sha256. Z vrstev složí `docker-archive` a z něj postaví SIF. Ve výstupu
   uvidíš řádky „přerušeno na … MiB“, to je v pořádku.
+
+## Qwen3.8 pracovník pro proxy na sulis163
+
+Druhé použití repa je pracovník s Qwen3.8-27B (vLLM, image
+`ghcr.io/jsitera/smart-mirror-llm`) pro API `https://smart-mirror.iotlab.zcu.cz/v1`.
+Úloha si model pustí na své GPU a sama se SSH tunelem připojí k proxy na
+sulis163, která jí posílá dotazy. Úloha nic neposlouchá: vLLM běží jen na
+unixovém socketu ve scratchi (adresář 0700) a tunel smí na sulis163 vytvořit
+jen ten jeden socket. Klientům aplikace se nic nemění, proxy rozhoduje, kam
+dotaz pošle, a 15 minut před koncem walltime přestane úloze posílat nové dotazy.
+
+Skripty: `llm-odeslat.sh` (odesílá úlohy) a `llm-pracovnik.sh` (vlastní úloha).
+Ručně `qsub` nevolej, `llm-odeslat.sh` předá úloze cestu k repu a délku walltime.
+
+### Jednou předem (na frontendu)
+
+Data jsou na storage plzen1, ať je úloha najde z kteréhokoli uzlu:
+
+```bash
+git clone https://github.com/jsitera/smart-mirror-pbs ~/smart-mirror-pbs   # pokud ještě není
+D=/storage/plzen1/home/$USER/smart-mirror-llm
+mkdir -p $D && chmod 700 $D
+ssh-keygen -t ed25519 -N '' -C llm-pracovnik -f $D/tunel_klic
+cat $D/tunel_klic.pub          # poslat správci sulis163, ten ho povolí pro tunel
+(umask 077; cat > $D/pracovnik_klic)   # vložit klíč pracovníka od správce sulis163, Ctrl-D
+```
+
+- `tunel_klic`: soukromý klíč pro tunel, zůstává jen v `$D`.
+- `pracovnik_klic`: klíč, kterým proxy volá vLLM v úloze.
+
+Bez obou souborů úloha hned skončí s hláškou, co chybí.
+
+### Převod image (poprvé a po změně tagu)
+
+```bash
+git -C ~/smart-mirror-pbs pull
+~/smart-mirror-pbs/llm-odeslat.sh --pull-only
+```
+
+Úloha bez GPU (1 h, 60 GB scratch) převede image na
+`$D/smart-mirror-llm-sha-….sif`. Váhy modelu (~30 GB) stáhne první GPU úloha
+do `$D/hf` a další je vezmou odtud.
+
+### Spuštění
+
+```bash
+~/smart-mirror-pbs/llm-odeslat.sh --zcu               # fronta zcu (přednost na L40 a L40S)
+~/smart-mirror-pbs/llm-odeslat.sh --pocet 3           # tři úlohy, každá jedna karta
+~/smart-mirror-pbs/llm-odeslat.sh --walltime 4:00:00  # výchozí 12:00:00
+~/smart-mirror-pbs/llm-odeslat.sh --zcu --nanecisto   # jen vypíše qsub
+```
+
+Úloha chce jednu GPU od Ampere výš se 40 GB paměti (A40, A100, L40, L40S,
+H100), 8 CPU, 64 GB RAM a 100 GB scratch. Jiný adresář dat:
+`LLM_DIR=… llm-odeslat.sh`.
+
+Co se děje a kde:
+- `$D/job-<číslo>.log`: průběh úlohy (karta, konec walltime, tunel);
+- `$D/vllm-<číslo>.log`: vLLM; start trvá několik minut, napoprvé déle
+  (stahování vah);
+- stav u proxy: https://smart-mirror.iotlab.zcu.cz/llm-stav/ (přihlášení ZČU).
+  Úloha se tu ukáže jako `pbs__<číslo>__<uzel>__<karta>…`, nejdřív ve stavu
+  `startuje`, pak `pripraveny`, a je u ní zbývající walltime.
+
+Ukončení: `qdel <jobid>`. Proxy si odpojení všimne do půl minuty a přestane
+úloze posílat dotazy. Rozpracované dotazy dopadnou chybou, proto je lepší
+nechat úlohu doběhnout (15 min před koncem už nic nového nedostává).
+
+Tunel ověřuje klíč serveru sulis163 podle `llm-tunel-known_hosts` v tomto
+repu, otisk `SHA256:1peyFliM2CesGcHSyBR8cskP9oxzk6Z7XHXnAKQOBJ0`. Když se tunel
+nespojí, je chyba v `job-<číslo>.log` a úloha to zkouší znovu každých 10 s.
 
 ## Licence
 
