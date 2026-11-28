@@ -77,9 +77,12 @@ if [ -z "${NANECISTO:-}" ] && [ ! -f "$SIF" ]; then
     echo "Stahuju $IMAGE:$IMAGE_TAG…"
     python3 "$LLM_REPO/stahni-obraz.py" "$IMAGE:$IMAGE_TAG" "$SCRATCHDIR/image.tar" "$SCRATCHDIR/blobs"
     echo "Převádím na $SIF…"
-    singularity build --force "$SIF.tmp" "docker-archive:$SCRATCHDIR/image.tar"
+    # Vlastní dočasný soubor: převádí-li naráz víc úloh (--pull-only a GPU úloha),
+    # nezapisují do jednoho souboru; hotový obraz se jen atomicky přejmenuje.
+    TMP_SIF="$SIF.$JOB.tmp"
+    singularity build --force "$TMP_SIF" "docker-archive:$SCRATCHDIR/image.tar"
     rm -rf "$SCRATCHDIR/image.tar" "$SCRATCHDIR/blobs"
-    mv "$SIF.tmp" "$SIF"
+    mv "$TMP_SIF" "$SIF"
 fi
 if [ -n "${PULL_ONLY:-}" ]; then
     echo "Obraz je připravený: $SIF"
