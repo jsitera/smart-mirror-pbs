@@ -169,15 +169,24 @@ do `$D/hf` a další je vezmou odtud.
 ### Spuštění
 
 ```bash
-~/smart-mirror-pbs/llm-odeslat.sh --zcu               # fronta zcu (přednost na L40 a L40S)
+~/smart-mirror-pbs/llm-odeslat.sh                     # velké karty (H100, H100 NVL, RTX PRO 6000)
+~/smart-mirror-pbs/llm-odeslat.sh --zcu --karty l40   # L40 a L40S, fronta zcu (přednost na nich)
 ~/smart-mirror-pbs/llm-odeslat.sh --pocet 3           # tři úlohy, každá jedna karta
 ~/smart-mirror-pbs/llm-odeslat.sh --walltime 8:00:00  # výchozí 4:00:00
 ~/smart-mirror-pbs/llm-odeslat.sh --zcu --nanecisto   # jen vypíše qsub
 ```
 
-Úloha chce jednu GPU od Ampere výš s aspoň 45 GB paměti (A40, L40, L40S, A100
-80GB, H100), 4 CPU, 32 GB RAM, 20 GB scratch a 4 hodiny. Je to záměrně málo, ať se
-úloha dřív spustí. Start trvá kolem 10 minut a posledních 15 minut už úloha
+Úloha chce jednu GPU, 4 CPU, 32 GB RAM, 20 GB scratch a 4 hodiny. Je to záměrně
+málo, ať se úloha dřív spustí. Karty vybírá `--karty`:
+
+- `velke` (výchozí): `gpu_mem=79gb`, tedy H100 80 GB, H100 NVL a RTX PRO 6000
+  (PBS bere 79gb jako 80 896 MiB; 80gb by vyřadilo H100 80 GB s 81 559 MiB).
+- `l40`: `gpu_mem=44gb:gpu_cap=sm_89`, tedy L40 a L40S. Karty „48 GB“ mají v PBS
+  46 068 MiB, `gpu_mem=45gb` je proto vyřadí. `gpu_cap` je u uzlu jediná přesná
+  hodnota, ne minimum. Proxy těmto kartám dává menší počet souběžných dotazů
+  (málo KV cache). A40 a RTX A6000 (sm_86) zatím nezkoušeno.
+
+Hodnoty z `pbsnodes -a` (30. 11. 2026). Start trvá kolem 10 minut a posledních 15 minut už úloha
 nedostává nové dotazy, takže kratší walltime než 2 h se nevyplatí. GPU úlohu
 `llm-odeslat.sh` neodešle, dokud není hotový převod obrazu (`--pull-only`). Model má kontext 81920 tokenů
 stejně jako karta na sulis163 a na 40GB kartu by se s ním nevešel. Jiný adresář dat:

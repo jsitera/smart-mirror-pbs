@@ -4,9 +4,10 @@
 # z https://smart-mirror.iotlab.zcu.cz/v1. Veřejná kopie pro frontend:
 # https://github.com/jsitera/smart-mirror-pbs (zdroj deploy/pbs/ v soukromém repu).
 #
-#   llm-odeslat.sh [--zcu] [--walltime H:MM:SS] [--pocet N] [--pull-only] [--nanecisto]
+#   llm-odeslat.sh [--zcu] [--karty velke|l40] [--walltime H:MM:SS] [--pocet N] [--pull-only] [--nanecisto]
 #
 #   --zcu         fronta zcu (přednostní přístup ke kartám L40 a L40S)
+#   --karty       velke = H100, H100 NVL, RTX PRO 6000 (výchozí); l40 = L40, L40S
 #   --walltime    délka úlohy, výchozí 4:00:00 (kratší se dřív spustí)
 #   --pocet N     N stejných úloh najednou (každá jedna karta), výchozí 1
 #   --pull-only   jen převod obrazu na SIF, bez GPU (poprvé a po změně tagu)
@@ -21,11 +22,12 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 WALLTIME=4:00:00
 POCET=1
 ZCU=
+KARTY=velke
 PULL=
 NANECISTO=
 
 napoveda() {
-    sed -n '7,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '7,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     echo "llm-odeslat.sh: $1" >&2
     exit 2
 }
@@ -33,6 +35,7 @@ napoveda() {
 while [ $# -gt 0 ]; do
     case $1 in
         --zcu) ZCU=1 ;;
+        --karty) [ $# -ge 2 ] || napoveda "chybí hodnota --karty"; KARTY=$2; shift ;;
         --walltime) [ $# -ge 2 ] || napoveda "chybí hodnota --walltime"; WALLTIME=$2; shift ;;
         --pocet) [ $# -ge 2 ] || napoveda "chybí hodnota --pocet"; POCET=$2; shift ;;
         --pull-only) PULL=1 ;;
@@ -45,6 +48,19 @@ done
 [[ $WALLTIME =~ ^([0-9]+):([0-5][0-9]):([0-5][0-9])$ ]] || napoveda "walltime musí být H:MM:SS"
 SEKUND=$(( 10#${BASH_REMATCH[1]} * 3600 + 10#${BASH_REMATCH[2]} * 60 + 10#${BASH_REMATCH[3]} ))
 [[ $POCET =~ ^[1-9][0-9]*$ ]] || napoveda "--pocet musí být kladné číslo"
+
+# Karty: výchozí select je v hlavičce llm-pracovnik.sh (velké karty, gpu_mem=79gb).
+# l40: 48GB karty mají v PBS gpu_mem 46068mb (45gb = 46080 MiB by je vyřadilo),
+# gpu_cap je u uzlu jediná přesná hodnota, sm_89 = L40 a L40S (bez A40 a A6000,
+# sm_86, nezkoušeno). Proxy jim dává nižší strop dotazů (PROXY_STROPY).
+SELECT=
+case $KARTY in
+    velke) ;;
+    l40) SELECT=$(sed -n 's/^#PBS -l select=//p' "$REPO/llm-pracovnik.sh")
+         SELECT=${SELECT/gpu_mem=79gb/gpu_mem=44gb:gpu_cap=sm_89}
+         [[ $SELECT == *gpu_cap=sm_89* ]] || { echo "llm-odeslat.sh: hlavička llm-pracovnik.sh nemá gpu_mem=79gb" >&2; exit 1; } ;;
+    *) napoveda "--karty je velke nebo l40" ;;
+esac
 
 # GPU úloha má malý scratch a obraz si nepřevádí: bez SIF nejdřív --pull-only
 DATA=${LLM_DIR:-/storage/plzen1/home/$USER/smart-mirror-llm}
@@ -64,6 +80,7 @@ if [ -n "$PULL" ]; then
     PRIKAZ+=(-v "$PROMENNE,PULL_ONLY=1" -l select=1:ncpus=2:mem=16gb:scratch_local=60gb -l walltime=1:00:00)
 else
     PRIKAZ+=(-v "$PROMENNE" -l "walltime=$WALLTIME")
+    [ -n "$SELECT" ] && PRIKAZ+=(-l "select=$SELECT")
 fi
 PRIKAZ+=("$REPO/llm-pracovnik.sh")
 

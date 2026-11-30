@@ -15,16 +15,18 @@
 #   pracovnik_klic: klíč pracovníka ze sulis163 (LLM_PRACOVNIK_KEY), práva 0600
 #   ~/smart-mirror-pbs/llm-odeslat.sh --pull-only     # převod obrazu bez GPU
 #
-# Spuštění: ~/smart-mirror-pbs/llm-odeslat.sh [--zcu] [--pocet N] [--walltime H:MM:SS]
+# Spuštění: ~/smart-mirror-pbs/llm-odeslat.sh [--zcu] [--karty velke|l40] [--pocet N] [--walltime H:MM:SS]
 # Log: $LLM_DIR/job-<číslo>.log; ukončení: qdel <jobid>
 #
 #PBS -N llm-pracovnik
-# 45 GB karty: váhy 31 GB a kontext 80k (jako karta 1 na sulis163, proxy je nerozlišuje);
-# A40, L40, L40S, A100 80GB, H100; compute_80 = Ampere a novější
+# Výchozí velké karty (gpu_mem=79gb = 80 896 MiB): H100 80 GB, H100 NVL, RTX PRO 6000,
+# všechny sm_90 a novější. L40 a L40S (48 GB, váhy 31 GB a kontext 80k se vejdou
+# jako na kartě 1 sulis163) přes llm-odeslat.sh --karty l40. Hodnoty z pbsnodes
+# 30. 11. 2026: gpu_cap je jediná přesná hodnota uzlu (sm_89), ne minimum.
 # Jinak skromně, ať se úloha dřív vejde: 4 CPU stačí vLLM s jednou kartou, RAM 32 GB
 # (kontejner na sulis163 jede s limitem 18 GB), scratch jen cache a tmp (váhy jsou na
 # storage, převod obrazu dělá --pull-only).
-#PBS -l select=1:ncpus=4:ngpus=1:gpu_mem=45gb:gpu_cap=compute_80:mem=32gb:scratch_local=20gb
+#PBS -l select=1:ncpus=4:ngpus=1:gpu_mem=79gb:mem=32gb:scratch_local=20gb
 #PBS -l walltime=4:00:00
 #PBS -j oe
 
