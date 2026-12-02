@@ -185,6 +185,8 @@ málo, ať se úloha dřív spustí. Karty vybírá `--karty`:
   46 068 MiB, `gpu_mem=45gb` je proto vyřadí. `gpu_cap` je u uzlu jediná přesná
   hodnota, ne minimum. Proxy těmto kartám dává menší počet souběžných dotazů
   (málo KV cache). A40 a RTX A6000 (sm_86) zatím nezkoušeno.
+- `h100nvl`: `gpu_mem=90gb:gpu_cap=sm_90`, jen H100 NVL (bee, 95 830 MiB). Pro
+  srovnávací měření karet.
 
 Hodnoty z `pbsnodes -a` (30. 11. 2026). Start trvá kolem 10 minut a posledních 15 minut už úloha
 nedostává nové dotazy, takže kratší walltime než 2 h se nevyplatí. GPU úlohu
@@ -207,6 +209,22 @@ nechat úlohu doběhnout (15 min před koncem už nic nového nedostává).
 Tunel ověřuje klíč serveru sulis163 podle `llm-tunel-known_hosts` v tomto
 repu, otisk `SHA256:1peyFliM2CesGcHSyBR8cskP9oxzk6Z7XHXnAKQOBJ0`. Když se tunel
 nespojí, je chyba v `job-<číslo>.log` a úloha to zkouší znovu každých 10 s.
+
+## Řídicí server MCP (`mcp/`, připravuje se)
+
+Server ve frontě `oven`, přes který agent na sulis143 uvidí stav PBS (fáze 1 jen
+čtení). Zatím je tu jen zkušební úloha, která ověří předpoklady:
+
+```bash
+git -C ~/smart-mirror-pbs pull
+qsub ~/smart-mirror-pbs/mcp/overeni-oven.sh                 # nebo s -v VM_HOST=<adresa VM v cloudu>
+bash ~/smart-mirror-pbs/mcp/overeni-oven.sh --nanecisto     # jen vypíše, co by zkoušela
+```
+
+Nic nemění, jen čte a zkouší spojení. Výsledky (`OVERENI <bod> OK|CHYBA …`) jsou
+za pár minut v `/storage/plzen1/home/$USER/mcp-metacentrum/overeni-<úloha>/log`,
+obnova lístku Kerberos se dopíše asi po 24 h. Vzorky výstupů PBS pro testy jsou v
+`vzorky-<úloha>.tar.gz` vedle (obsahují login, nezveřejňovat).
 
 ## Licence
 
