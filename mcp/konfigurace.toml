@@ -1,0 +1,8 @@
+# Konfigurace řídicího serveru MCP. Mění se jen schválením (schval.sh, git pull).
+# Klienti: otisk tokenu (sha256 z tokenu, token sám zůstává u klienta) a práva.
+# Fáze 1 zná jen právo "cist".
+
+[klienti.agent]
+# Claude na sulis143, token v /root/.config/smart-mirror/mcp_token
+otisk = "sha256:1ea30114052d055eca0de2e8a6a7b712579adf6c2f1a7a49245068122d526b6a"
+prava = ["cist"]

@@ -1,0 +1,72 @@
+# Řídicí server MCP pro MetaCentrum (fáze 1: jen čtení)
+
+Server běží jako úloha ve frontě `oven` pod tvým účtem, takže má lístek Kerberos
+z PBS. Agent (Claude na sulis143) se k němu dostane přes sulis163 a vidí jen
+pevně dané výpisy:
+
+| nástroj | co vrací |
+|---|---|
+| `stav_serveru` | aktivní commit, čistý checkout, zbývající walltime serveru, pauza |
+| `moje_ulohy(dni=2)` | tvoje běžící, čekající a nedávno skončené úlohy (vybraná pole) |
+| `uloha(cislo)` | detail jedné tvé úlohy, bez `Variable_List`, `Submit_arguments` a cest k výstupům |
+| `uzly(karty)` | souhrn uzlů s GPU podle typu karty (l40, h100nvl, …), kolik karet je volných |
+| `fronta(jmeno)` | limity a počty úloh ve frontě `gpu`, `zcu` nebo `oven` |
+
+Nic nespouští ani neruší (to přijde ve fázi 2, jen ze schválených šablon).
+Žádné přihlašovací údaje k MetaCentru neopouštějí MetaCentrum. Návrh je v
+soukromém repu (`docs/superpowers/specs/2026-12-02-metacentrum-mcp-design.md`).
+
+```
+sulis143 (Claude Code)          sulis163 :2222 (sshd-tunel)            MetaCentrum, oven
+127.0.0.1:8772 ──ssh mcp-klient──► socat ► /run/mcp-tunel/sockety/mcp.sock ◄──ssh -R mcp-tunel── server.sh
+```
+
+## Jednou předem (na frontendu)
+
+```bash
+git clone https://github.com/jsitera/smart-mirror-pbs ~/smart-mirror-pbs   # pokud ještě není
+~/smart-mirror-pbs/mcp/priprav.sh
+```
+
+`priprav.sh` založí `/storage/plzen1/home/$USER/mcp-metacentrum` (0700) s venv
+(Python >= 3.11, závislosti s ověřením hashů) a klíčem tunelu `tunel_klic`.
+Vypíše veřejnou část klíče: tu pošli správci sulis163 (patří do
+`mcp_tunel_klice`, role `tunel`). Opakované spuštění klíč nepřepíše.
+
+## Spuštění a ukončení
+
+```bash
+cd ~/smart-mirror-pbs/mcp && qsub server.sh     # oven, 720 h, 1 CPU, 512 MB
+qdel <úloha>                                     # vypnutí
+```
+
+`qsub` musí běžet z adresáře `mcp/`, server čte kód odtud. Logy jsou v datovém
+adresáři: `job-<úloha>.log` (tunel), `server-<úloha>.log` (server) a
+`audit-RRRR-MM.jsonl` (každé volání, i odmítnuté, s tím, kdo volal).
+Po 720 h úloha skončí a je potřeba odeslat novou (zbývající čas ukazuje
+`stav_serveru`).
+
+## Schvalování změn
+
+Agent změny jen pushuje na GitHub. Do MetaCentra se dostanou, až je schválíš:
+
+```bash
+~/smart-mirror-pbs/mcp/schval.sh
+```
+
+Skript ukáže změněné soubory rozdělené na kód serveru, konfiguraci (kdo smí
+volat) a ostatní, pak celý diff. Schválí jen doslovné `ano` (`git merge
+--ff-only`). Při změně kódu serveru vypíše, že je potřeba restart (`qdel` a
+`qsub`), při změně závislostí přeinstaluje venv. Na špinavém checkoutu nebo
+přepsané historii odmítne pokračovat.
+
+## Bezpečnost v kostce
+
+- Server spouští jen `qstat` a `pbsnodes` s pevnými argumenty bez shellu a vrací
+  jen pole z bílé listiny. Čísla úloh ověřuje, cizí úlohy odmítne.
+- Klient se prokazuje tokenem. V `konfigurace.toml` je jen jeho otisk sha256,
+  token zůstává na sulis143.
+- Na sulis163 smí klíč serveru (`mcp-tunel`) jen vytvořit socket ve vlastním
+  chrootu. Klíč klienta (`mcp-klient`) nemá žádné přesměrování, jen proud do
+  tohoto socketu.
+- `PAUZA` v datovém adresáři je připravená pro fázi 2 (zastaví zápisové operace).

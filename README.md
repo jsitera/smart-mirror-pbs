@@ -210,10 +210,13 @@ Tunel ověřuje klíč serveru sulis163 podle `llm-tunel-known_hosts` v tomto
 repu, otisk `SHA256:1peyFliM2CesGcHSyBR8cskP9oxzk6Z7XHXnAKQOBJ0`. Když se tunel
 nespojí, je chyba v `job-<číslo>.log` a úloha to zkouší znovu každých 10 s.
 
-## Řídicí server MCP (`mcp/`, připravuje se)
+## Řídicí server MCP (`mcp/`)
 
 Server ve frontě `oven`, přes který agent na sulis143 uvidí stav PBS (fáze 1 jen
-čtení). Zatím je tu jen zkušební úloha, která ověří předpoklady:
+čtení: tvoje úlohy, uzly s GPU, fronty). Příprava, spuštění a schvalování změn
+přes `schval.sh` jsou v [mcp/README.md](mcp/README.md).
+
+Před prvním spuštěním zkušební úloha ověří předpoklady:
 
 ```bash
 git -C ~/smart-mirror-pbs pull

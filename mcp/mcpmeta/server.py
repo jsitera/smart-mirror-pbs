@@ -1,0 +1,126 @@
+"""Server MCP (fáze 1, jen čtení): streamable HTTP bez stavu na unixovém socketu.
+
+    MCP_SOCKET=… MCP_DATA=… MCP_REPO=… [MCP_KONEC=<epoch>] python -m mcpmeta.server
+
+Každý požadavek musí nést `Authorization: Bearer <token>`, jehož otisk je v
+konfigurace.toml v repu. Každé volání (i odmítnuté) jde do auditu v MCP_DATA."""
+import os
+import time
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Callable
+
+import anyio
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from starlette.responses import JSONResponse
+
+from . import VERZE
+from .audit import Audit
+from .backend import Backend, Chyba
+from .konfigurace import Klient, Konfigurace
+from .pbs import PbsBackend
+from .repo import stav_repa
+
+KLIENT: ContextVar[Klient | None] = ContextVar('klient', default=None)
+
+POKYNY = ('Řídicí server pro MetaCentrum PBS uživatele (fáze 1: jen čtení). Vrací vybraná pole o vlastních '
+          'úlohách, souhrny uzlů podle typu karty a limity front gpu, zcu a oven.')
+
+
+def _token(scope) -> str:
+    for jmeno, hodnota in scope.get('headers') or []:
+        if jmeno == b'authorization':
+            h = hodnota.decode('latin-1')
+            return h[7:] if h.startswith('Bearer ') else ''
+    return ''
+
+
+class Overeni:
+    """ASGI middleware: ověří token, uloží klienta do KLIENT, jinak 401."""
+
+    def __init__(self, app, konf: Konfigurace, audit: Audit):
+        self.app, self.konf, self.audit = app, konf, audit
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        klient = self.konf.klient_podle_tokenu(_token(scope))
+        if klient is None:
+            self.audit.zapis('?', 'http', {'cesta': scope.get('path', '')}, 'odmitnuto', 'chybí nebo neplatný token')
+            return await JSONResponse({'chyba': 'neověřený klient'}, status_code=401)(scope, receive, send)
+        znacka = KLIENT.set(klient)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            KLIENT.reset(znacka)
+
+
+def vytvor_aplikaci(backend: Backend, konf: Konfigurace, audit: Audit, repo: Path, data: Path,
+                    konec: float | None):
+    mcp = MCPServer('metacentrum', version=VERZE, instructions=POKYNY)
+
+    async def proved(operace: str, parametry: dict, fn: Callable[[], object]):
+        klient = KLIENT.get()
+        jmeno = klient.jmeno if klient else '?'
+        if klient is None or 'cist' not in klient.prava:
+            audit.zapis(jmeno, operace, parametry, 'odmitnuto', 'chybí právo cist')
+            raise ToolError('chybí právo cist')
+        try:
+            # backend volá příkazy PBS (až 30 s), ve vlákně, ať server odpovídá dál
+            vysledek = await anyio.to_thread.run_sync(fn)
+        except Chyba as e:
+            audit.zapis(jmeno, operace, parametry, 'chyba', str(e))
+            raise ToolError(str(e)) from None
+        except Exception as e:  # noqa: BLE001 — podrobnosti jen do auditu, klient je nevidí
+            audit.zapis(jmeno, operace, parametry, 'chyba', f'{type(e).__name__}: {e}')
+            raise ToolError('vnitřní chyba serveru') from None
+        audit.zapis(jmeno, operace, parametry, 'ok')
+        return vysledek
+
+    def _stav() -> dict:
+        return {**stav_repa(repo), 'zbyva_s': int(konec - time.time()) if konec else None,
+                'pauza': (data / 'PAUZA').exists(), 'verze': VERZE}
+
+    @mcp.tool()
+    async def stav_serveru() -> dict:
+        """Stav serveru: aktivní commit repa, čistý checkout, zbývající walltime úlohy serveru (s) a pauza."""
+        return await proved('stav_serveru', {}, _stav)
+
+    @mcp.tool()
+    async def moje_ulohy(dni: int = 2) -> list[dict]:
+        """Běžící, čekající a za posledních `dni` dní (1–14) skončené úlohy uživatele."""
+        return await proved('moje_ulohy', {'dni': dni}, lambda: backend.ulohy(dni))
+
+    @mcp.tool()
+    async def uloha(cislo: str) -> dict:
+        """Detail jedné úlohy uživatele (jen vybraná pole). Číslo např. 26173168 nebo 26173168.pbs-m1.metacentrum.cz."""
+        return await proved('uloha', {'cislo': cislo}, lambda: backend.detail(cislo))
+
+    @mcp.tool()
+    async def uzly(karty: str | None = None) -> list[dict]:
+        """Souhrn uzlů s GPU podle typu karty (l40, h100nvl, h100, rtxpro6000, a40, a100, jine):
+        počet uzlů, karet celkem a volných, gpu_cap, gpu_mem, spec, ncpus, paměť."""
+        return await proved('uzly', {'karty': karty}, lambda: backend.kapacita(karty))
+
+    @mcp.tool()
+    async def fronta(jmeno: str) -> dict:
+        """Limity a počty úloh ve frontě gpu, zcu nebo oven."""
+        return await proved('fronta', {'jmeno': jmeno}, lambda: backend.fronta(jmeno))
+
+    app = mcp.streamable_http_app(stateless_http=True, json_response=True)
+    return Overeni(app, konf, audit)
+
+
+def main() -> None:
+    import uvicorn
+    data, repo = Path(os.environ['MCP_DATA']), Path(os.environ['MCP_REPO'])
+    konf = Konfigurace.nacti(repo / 'konfigurace.toml')
+    konec = float(os.environ['MCP_KONEC']) if os.environ.get('MCP_KONEC') else None
+    login = os.environ.get('USER') or os.getlogin()
+    app = vytvor_aplikaci(PbsBackend(login), konf, Audit(data), repo, data, konec)
+    uvicorn.run(app, uds=os.environ['MCP_SOCKET'], log_level='warning', access_log=False)
+
+
+if __name__ == '__main__':
+    main()

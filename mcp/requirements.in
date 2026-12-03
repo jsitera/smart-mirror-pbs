@@ -1,0 +1,4 @@
+# Závislosti serveru; requirements.txt se generuje:
+#   uv pip compile --generate-hashes --exclude-newer <dnes - 14 dní> --python-version 3.11 requirements.in -o requirements.txt
+mcp
+uvicorn
