@@ -93,16 +93,19 @@ done
 if [ -z "$py" ]; then
     vysledek 3 CHYBA "Python >= 3.11 nenalezen (systémový: $(python3 --version 2>&1))"
 else
-    venv=${SCRATCHDIR:-/tmp}/overeni-venv-$$
-    mkdir -p "$(dirname "$venv")"
-    if ! "$py" -m venv "$venv" >> "$LOG" 2>&1; then
+    # mktemp: předvídatelný /tmp/…-$$ by si jiný uživatel uzlu mohl založit dřív
+    # a podstrčit vlastní bin/python
+    if ! venv=$(mktemp -d "${SCRATCHDIR:-${TMPDIR:-/tmp}}/overeni-venv-XXXXXXXX" 2>> "$LOG"); then
+        venv=''
+        vysledek 3 CHYBA "dočasný adresář pro venv nejde vytvořit"
+    elif ! "$py" -m venv "$venv" >> "$LOG" 2>&1; then
         vysledek 3 CHYBA "$py: venv nejde vytvořit"
     elif ! "$venv/bin/python" -m pip download -q -d "$venv/stazene" mcp uvicorn >> "$LOG" 2>&1; then
         vysledek 3 CHYBA "$py: venv ano, pip download z PyPI ne"
     else
         vysledek 3 OK "$py ($("$py" -c 'import sys; print(sys.version.split()[0])' 2>/dev/null)), venv i PyPI"
     fi
-    rm -rf "$venv"
+    [ -n "$venv" ] && rm -rf "$venv"
 fi
 
 # 4 ------------------------------------------------------------------------
