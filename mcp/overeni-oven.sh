@@ -11,7 +11,8 @@
 # Body:
 #   1 dosažitelnost sulis163.zcu.cz:2222 (sshd-tunel), jen TCP, bez klíče
 #   2 obnova lístku Kerberos: klist každou hodinu, 25 měření (poslední bod, trvá ~24 h)
-#   3 Python >= 3.11, venv a pip download z PyPI
+#   3 Python >= 3.11 z modulu ($OVERENI_MODUL, jinak systémový), venv a pip download z PyPI;
+#     předtím popis uzlu (OS, avx512, MODULEPATH)
 #   4 qstat -x -f -F json -u $USER (případně záložní tvar)
 #   5 pbsnodes -a -F json
 #   6 příkaz pro vlastní fairshare (hledá se)
@@ -31,7 +32,7 @@ POPISY=(
     ''
     "TCP na ${OVERENI_SULIS163:-sulis163.zcu.cz:2222}"
     "klist -s ${OVERENI_HODIN:-25}× po ${OVERENI_PAUZA_S:-3600} s"
-    'Python >= 3.11, venv, pip download mcp uvicorn'
+    "Python z modulu ${OVERENI_MODUL:-python/3.11.11-gcc-10.2.1-555dlyc} (jinak systémový), venv, pip download mcp uvicorn"
     "qstat -x -f -F json -u ${USER:-?}"
     'pbsnodes -a -F json'
     'hledání příkazu pro fairshare'
@@ -83,29 +84,56 @@ cil=${OVERENI_SULIS163:-sulis163.zcu.cz:2222}
 if tcp "$cil"; then vysledek 1 OK "$cil dosažitelný"; else vysledek 1 CHYBA "$cil nedosažitelný"; fi
 
 # 3 ------------------------------------------------------------------------
-py=''
-for p in $PYTHONY /cvmfs/software.metacentrum.cz/conda/envs/*/bin/python3; do
-    if command -v "$p" >/dev/null 2>&1 && "$p" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
-        py=$(command -v "$p")
-        break
-    fi
-done
-if [ -z "$py" ]; then
-    vysledek 3 CHYBA "Python >= 3.11 nenalezen (systémový: $(python3 --version 2>&1))"
-else
+# Python z modulu (doporučení MetaCentra), jinak systémový. Moduly se liší podle
+# OS a CPU uzlu (cesta modules-5/<platforma>), proto i popis prostředí uzlu.
+pis "prostředí: $(hostname), $(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release 2>/dev/null || echo OS neznámý), avx512: $(grep -qw avx512f /proc/cpuinfo 2>/dev/null && echo ano || echo ne), MODULEPATH: ${MODULEPATH:-nenastaveno}"
+
+zkus_venv() {  # python popis -> řádek OVERENI 3
+    local py=$1 popis=$2 venv chyba
     # mktemp: předvídatelný /tmp/…-$$ by si jiný uživatel uzlu mohl založit dřív
     # a podstrčit vlastní bin/python
     if ! venv=$(mktemp -d "${SCRATCHDIR:-${TMPDIR:-/tmp}}/overeni-venv-XXXXXXXX" 2>> "$LOG"); then
-        venv=''
-        vysledek 3 CHYBA "dočasný adresář pro venv nejde vytvořit"
-    elif ! "$py" -m venv "$venv" >> "$LOG" 2>&1; then
-        vysledek 3 CHYBA "$py: venv nejde vytvořit"
-    elif ! "$venv/bin/python" -m pip download -q -d "$venv/stazene" mcp uvicorn >> "$LOG" 2>&1; then
-        vysledek 3 CHYBA "$py: venv ano, pip download z PyPI ne"
-    else
-        vysledek 3 OK "$py ($("$py" -c 'import sys; print(sys.version.split()[0])' 2>/dev/null)), venv i PyPI"
+        vysledek 3 CHYBA "$popis: dočasný adresář pro venv nejde vytvořit"
+        return
     fi
-    [ -n "$venv" ] && rm -rf "$venv"
+    if ! chyba=$("$py" -m venv "$venv" 2>&1); then
+        echo "$chyba" >> "$LOG"
+        vysledek 3 CHYBA "$popis: venv nejde vytvořit ($(echo "$chyba" | grep -v '^ *$' | head -2 | tr '\n' ' '))"
+    elif ! "$venv/bin/python" -m pip download -q -d "$venv/stazene" mcp uvicorn >> "$LOG" 2>&1; then
+        vysledek 3 CHYBA "$popis: venv ano, pip download z PyPI ne"
+    else
+        vysledek 3 OK "$popis ($("$py" -c 'import sys; print(sys.version.split()[0])' 2>/dev/null)), venv i PyPI"
+    fi
+    rm -rf "$venv"
+}
+
+MODUL=${OVERENI_MODUL:-python/3.11.11-gcc-10.2.1-555dlyc}
+# subshell: modul mění PATH a další proměnné jen pro tenhle bod
+if ! (
+    if ! type module > /dev/null 2>&1; then
+        pis "modul $MODUL: příkaz module chybí"
+        exit 1
+    fi
+    # přímo, ne v $(…): změny PATH z modulu by zůstaly v podřízeném shellu
+    if ! module add "$MODUL" > /dev/null 2> "$OUT/modul-chyba.txt" || ! py=$(command -v python3); then
+        cat "$OUT/modul-chyba.txt" >> "$LOG"
+        pis "modul $MODUL: nejde načíst ($(head -1 "$OUT/modul-chyba.txt"))"
+        exit 1
+    fi
+    zkus_venv "$py" "modul $MODUL: $(readlink -f "$py")"
+); then
+    py=''
+    for p in $PYTHONY /cvmfs/software.metacentrum.cz/conda/envs/*/bin/python3; do
+        if command -v "$p" >/dev/null 2>&1 && "$p" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+            py=$(command -v "$p")
+            break
+        fi
+    done
+    if [ -z "$py" ]; then
+        vysledek 3 CHYBA "Python >= 3.11 nenalezen (systémový: $(python3 --version 2>&1))"
+    else
+        zkus_venv "$py" "$py"
+    fi
 fi
 
 # 4 ------------------------------------------------------------------------
