@@ -20,6 +20,9 @@ NEDOSTUPNY = ('down', 'offline', 'unknown', 'unresolvable', 'maintenance')
 SKONCENE = ('F', 'X')
 CAS_PBS = '%a %b %d %H:%M:%S %Y'
 JEDNOTKY_MIB = {'kb': 1 / 1024, 'mb': 1, 'gb': 1024, 'tb': 1024 * 1024}
+# řádek tabulky qstat -u -w: číslo úlohy (i pole úloh 12[]) a uživatel
+RADEK_TABULKY = re.compile(r'(\d{1,12}(?:\[\d*\])?\.[A-Za-z0-9.-]{1,64})\s+(\S+)\s')
+DAVKA = 50
 
 
 def spust_prikaz(argv: list[str], timeout: int = 30) -> str:
@@ -89,10 +92,16 @@ class PbsBackend:
     def ulohy(self, dni: int) -> list[dict]:
         if type(dni) is not int or not 1 <= dni <= 14:
             raise Chyba('dni musí být celé číslo 1 až 14')
-        data = _json(self.spust(['qstat', '-x', '-f', '-F', 'json', '-u', self.login], 30), 'qstat')
+        # PBS 23.06.06 s -u ignoruje -f -F json (vypíše tabulku a prázdný JSON):
+        # čísla úloh z tabulky, pak JSON pro ně po dávkách
+        cisla = self._cisla_uloh(self.spust(['qstat', '-x', '-u', self.login, '-w'], 30))
+        ulohy = {}
+        for i in range(0, len(cisla), DAVKA):
+            data = _json(self.spust(['qstat', '-x', '-f', '-F', 'json', *cisla[i:i + DAVKA]], 30), 'qstat')
+            ulohy.update(data.get('Jobs') or {})
         hranice = self.ted() - dni * 86400
         vysledek = []
-        for cislo, u in (data.get('Jobs') or {}).items():
+        for cislo, u in ulohy.items():
             if not self._patri(u):
                 continue
             skoncena = u.get('job_state') in SKONCENE
@@ -107,6 +116,19 @@ class PbsBackend:
                 'exit_status': u.get('Exit_status'),
             })
         return vysledek
+
+    def _cisla_uloh(self, tabulka: str) -> list[str]:
+        """Čísla úloh přihlášeného uživatele z tabulky qstat -u -w (prázdná = žádné úlohy)."""
+        if not tabulka.strip():
+            return []
+        if not re.search(r'^Job ID\s', tabulka, re.M):
+            raise Chyba('neočekávaný výstup qstat (chybí tabulka úloh)')
+        cisla = []
+        for radek in tabulka.splitlines():
+            m = RADEK_TABULKY.match(radek)
+            if m and m[2] == self.login and m[1] not in cisla:
+                cisla.append(m[1])
+        return cisla
 
     def detail(self, cislo: str) -> dict:
         if not isinstance(cislo, str) or not CISLO.fullmatch(cislo):
