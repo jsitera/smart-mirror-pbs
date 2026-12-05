@@ -22,7 +22,7 @@ CAS_PBS = '%a %b %d %H:%M:%S %Y'
 JEDNOTKY_MIB = {'kb': 1 / 1024, 'mb': 1, 'gb': 1024, 'tb': 1024 * 1024}
 # řádek tabulky qstat -u -w: číslo úlohy (i pole úloh 12[]) a uživatel
 RADEK_TABULKY = re.compile(r'(\d{1,12}(?:\[\d*\])?\.[A-Za-z0-9.-]{1,64})\s+(\S+)\s')
-DAVKA = 50
+MAX_ULOH = 50
 
 
 def spust_prikaz(argv: list[str], timeout: int = 30) -> str:
@@ -92,12 +92,18 @@ class PbsBackend:
     def ulohy(self, dni: int) -> list[dict]:
         if type(dni) is not int or not 1 <= dni <= 14:
             raise Chyba('dni musí být celé číslo 1 až 14')
-        # PBS 23.06.06 s -u ignoruje -f -F json (vypíše tabulku a prázdný JSON):
-        # čísla úloh z tabulky, pak JSON pro ně po dávkách
-        cisla = self._cisla_uloh(self.spust(['qstat', '-x', '-u', self.login, '-w'], 30))
+        # PBS 23.06.06 s -u ignoruje -f -F json (vypíše tabulku a prázdný JSON) a s víc
+        # čísly vrátí v JSON jen první úlohu: čísla z tabulky, pak JSON pro každou zvlášť,
+        # nejvýš MAX_ULOH nejnovějších (tabulka je od nejstarší)
+        cisla = self._cisla_uloh(self.spust(['qstat', '-x', '-u', self.login, '-w'], 30))[-MAX_ULOH:]
         ulohy = {}
-        for i in range(0, len(cisla), DAVKA):
-            data = _json(self.spust(['qstat', '-x', '-f', '-F', 'json', *cisla[i:i + DAVKA]], 30), 'qstat')
+        for cislo in cisla:
+            try:
+                data = _json(self.spust(['qstat', '-x', '-f', '-F', 'json', cislo], 30), 'qstat')
+            except Chyba as e:
+                if 'Unknown Job Id' in str(e):     # mezitím vypadla z historie
+                    continue
+                raise
             ulohy.update(data.get('Jobs') or {})
         hranice = self.ted() - dni * 86400
         vysledek = []

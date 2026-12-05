@@ -1,1 +1,3 @@
 __pycache__/
+# výstupy úloh PBS (qsub z adresáře checkoutu): <jméno>.o<číslo>, <jméno>.e<číslo>
+*.[oe][0-9]*
