@@ -6,7 +6,7 @@
 # mcp-tunel). Agent na sulis143 se k němu dostane přes ssh na uživatele mcp-klient
 # (vynucený socat do socketu).
 #
-# Předem jednou: priprav.sh (datový adresář, venv, klíč tunelu).
+# Předem jednou: priprav.sh (datový adresář, venv z modulu Pythonu, klíč tunelu).
 # Spuštění z adresáře checkoutu (kód se čte odtud, PBS_O_WORKDIR):
 #   cd ~/smart-mirror-pbs/mcp && qsub server.sh
 # Ukončení: qdel <úloha>. Pauza zápisových operací (od fáze 2): touch $MCP_DATA/PAUZA
@@ -39,6 +39,23 @@ for f in "$MCP_DATA/tunel_klic" "$PY"; do
     fi
 done
 
+# Python z modulu, se kterým priprav.sh vytvořil venv: venv odkazuje na jeho
+# interpret a ten bez načteného modulu nemusí najít knihovny.
+MODUL=
+[ -f "$MCP_DATA/venv-modul" ] && MODUL=$(head -1 "$MCP_DATA/venv-modul")
+if [ -z "${NANECISTO:-}" ]; then
+    # přímo, ne v $(…): změny PATH z modulu by zůstaly v podřízeném shellu
+    if [ -n "$MODUL" ] && ! module add "$MODUL"; then
+        echo "Modul $MODUL (z priprav.sh) na $(hostname) nejde načíst. Dostupné: module avail python/, pak priprav.sh s MCP_PYTHON_MODUL=…" >&2
+        exit 1
+    fi
+    # frontend a uzel oven můžou mít jiný OS i sadu modulů
+    if ! "$PY" -c 'import mcp, uvicorn' >&2; then
+        echo "venv $MCP_DATA/venv na $(hostname) nefunguje (Python ${MODUL:-bez modulu}). Spusť znovu priprav.sh (případně v úloze na oven)." >&2
+        exit 1
+    fi
+fi
+
 # Konec walltime: z qstat (platí i -l z příkazové řádky), jinak z hlavičky.
 W=$(qstat -f "$JOB" 2>/dev/null | sed -n 's/^ *Resource_List.walltime = //p')
 [ -n "$W" ] || W=$(sed -n 's/^#PBS -l walltime=//p' "$MCP_REPO/server.sh")
@@ -63,6 +80,7 @@ TUNEL=(ssh -N -i "$MCP_DATA/tunel_klic" -p 2222
        -R "/sockety/mcp.sock:$SOCK" "$TUNEL_CIL")
 
 if [ -n "${NANECISTO:-}" ]; then
+    echo "modul: ${MODUL:-žádný}"
     echo "server: ${SERVER[*]}"
     echo "tunel: ${TUNEL[*]}"
     exit 0

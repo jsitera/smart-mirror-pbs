@@ -29,7 +29,11 @@ git clone https://github.com/jsitera/smart-mirror-pbs ~/smart-mirror-pbs   # pok
 ```
 
 `priprav.sh` založí `/storage/plzen1/home/$USER/mcp-metacentrum` (0700) s venv
-(Python >= 3.11, závislosti s ověřením hashů) a klíčem tunelu `tunel_klic`.
+(závislosti s ověřením hashů) a klíčem tunelu `tunel_klic`. Python bere z modulu
+`python/3.11.11-gcc-10.2.1-555dlyc` (jiný: `MCP_PYTHON_MODUL=…`), protože systémový
+Python v MetaCentru nemá `ensurepip` a venv z něj nejde. Jméno modulu uloží do
+`venv-modul` a `server.sh` ho před startem načte; když venv na uzlu nefunguje,
+úloha skončí s chybou v `job-<úloha>.log`.
 Vypíše veřejnou část klíče: tu pošli správci sulis163 (patří do
 `mcp_tunel_klice`, role `tunel`). Opakované spuštění klíč nepřepíše.
 
