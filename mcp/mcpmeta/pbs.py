@@ -23,6 +23,7 @@ JEDNOTKY_MIB = {'kb': 1 / 1024, 'mb': 1, 'gb': 1024, 'tb': 1024 * 1024}
 # řádek tabulky qstat -u -w: číslo úlohy (i pole úloh 12[]) a uživatel
 RADEK_TABULKY = re.compile(r'(\d{1,12}(?:\[\d*\])?\.[A-Za-z0-9.-]{1,64})\s+(\S+)\s')
 MAX_ULOH = 50
+LIMIT_ULOHY_S = 60       # celý nástroj moje_ulohy (víc volání qstat)
 
 
 def spust_prikaz(argv: list[str], timeout: int = 30) -> str:
@@ -81,10 +82,18 @@ def _uzel(exec_host: str | None) -> str | None:
 
 class PbsBackend:
     def __init__(self, login: str, spust: Callable[[list[str], int], str] = spust_prikaz,
-                 ted: Callable[[], float] = time.time):
+                 ted: Callable[[], float] = time.time, hodiny: Callable[[], float] = time.monotonic):
         self.login = login
         self.spust = spust
         self.ted = ted
+        self.hodiny = hodiny
+
+    def _zbyva(self, konec: float) -> int:
+        """Timeout dalšího příkazu: nejvýš 30 s a ne přes celkový limit nástroje."""
+        zbyva = konec - self.hodiny()
+        if zbyva <= 0:
+            raise Chyba('PBS odpovídá pomalu, zkus to později')
+        return max(1, min(30, int(zbyva)))
 
     def _patri(self, zaznam: dict) -> bool:
         return str(zaznam.get('Job_Owner', '')).split('@')[0] == self.login
@@ -95,11 +104,12 @@ class PbsBackend:
         # PBS 23.06.06 s -u ignoruje -f -F json (vypíše tabulku a prázdný JSON) a s víc
         # čísly vrátí v JSON jen první úlohu: čísla z tabulky, pak JSON pro každou zvlášť,
         # nejvýš MAX_ULOH nejnovějších (tabulka je od nejstarší)
-        cisla = self._cisla_uloh(self.spust(['qstat', '-x', '-u', self.login, '-w'], 30))[-MAX_ULOH:]
+        konec = self.hodiny() + LIMIT_ULOHY_S
+        cisla = self._cisla_uloh(self.spust(['qstat', '-x', '-u', self.login, '-w'], self._zbyva(konec)))[-MAX_ULOH:]
         ulohy = {}
         for cislo in cisla:
             try:
-                data = _json(self.spust(['qstat', '-x', '-f', '-F', 'json', cislo], 30), 'qstat')
+                data = _json(self.spust(['qstat', '-x', '-f', '-F', 'json', cislo], self._zbyva(konec)), 'qstat')
             except Chyba as e:
                 if 'Unknown Job Id' in str(e):     # mezitím vypadla z historie
                     continue

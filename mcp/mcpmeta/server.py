@@ -59,6 +59,8 @@ class Overeni:
 def vytvor_aplikaci(backend: Backend, konf: Konfigurace, audit: Audit, repo: Path, data: Path,
                     konec: float | None):
     mcp = MCPServer('metacentrum', version=VERZE, instructions=POKYNY)
+    # kód serveru je v paměti z commitu při startu; schval.sh může checkout posunout dál
+    spusteny = stav_repa(repo)['commit']
 
     async def proved(operace: str, parametry: dict, fn: Callable[[], object]):
         klient = KLIENT.get()
@@ -79,17 +81,21 @@ def vytvor_aplikaci(backend: Backend, konf: Konfigurace, audit: Audit, repo: Pat
         return vysledek
 
     def _stav() -> dict:
-        return {**stav_repa(repo), 'zbyva_s': int(konec - time.time()) if konec else None,
+        checkout = stav_repa(repo)
+        return {'commit': spusteny, 'commit_checkout': checkout['commit'], 'cisty': checkout['cisty'],
+                'restart_potreba': checkout['commit'] != spusteny,
+                'zbyva_s': int(konec - time.time()) if konec else None,
                 'pauza': (data / 'PAUZA').exists(), 'verze': VERZE}
 
     @mcp.tool()
     async def stav_serveru() -> dict:
-        """Stav serveru: aktivní commit repa, čistý checkout, zbývající walltime úlohy serveru (s) a pauza."""
+        """Stav serveru: commit běžícího kódu, commit checkoutu (liší se po schválení bez restartu:
+        restart_potreba), čistý checkout, zbývající walltime úlohy serveru (s) a pauza."""
         return await proved('stav_serveru', {}, _stav)
 
     @mcp.tool()
     async def moje_ulohy(dni: int = 2) -> list[dict]:
-        """Běžící, čekající a za posledních `dni` dní (1–14) skončené úlohy uživatele."""
+        """Běžící, čekající a za posledních `dni` dní (1–14) skončené úlohy uživatele (nejvýš 50 nejnovějších)."""
         return await proved('moje_ulohy', {'dni': dni}, lambda: backend.ulohy(dni))
 
     @mcp.tool()
