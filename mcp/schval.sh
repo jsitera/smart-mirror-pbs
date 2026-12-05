@@ -6,8 +6,47 @@
 #
 #   ~/smart-mirror-pbs/mcp/schval.sh
 #
-# Celé tělo je ve funkci: bash čte skript průběžně a merge může přepsat i tento soubor.
+# Po schválení změny kódu serveru, závislostí nebo konfigurace (server je čte jen
+# při startu) nabídne restart: po dalším „ano“ qdel běžící úlohy mcp-metacentrum,
+# počká, až zmizí (dva servery by soupeřily o socket tunelu), a qsub server.sh.
+#
+# Celé tělo je ve funkcích: bash čte skript průběžně a merge může přepsat i tento soubor.
 set -uo pipefail
+
+server_ulohy() {  # čísla nedokončených úloh serveru přihlášeného uživatele
+    qstat -u "$USER" -w 2>/dev/null |
+        awk -v u="$USER" '$2 == u && $4 == "mcp-metacentrum" && $10 != "F" { print $1 }'
+}
+
+restartuj() {  # adresář mcp/ checkoutu
+    local adresar=$1 ulohy odpoved='' i nova
+    ulohy=$(server_ulohy | tr '\n' ' ')
+    ulohy=${ulohy% }
+    if [ -n "$ulohy" ]; then
+        printf '\nZměna se projeví až po restartu serveru (běží %s).\nRestartovat teď (qdel, pak qsub server.sh)? Napiš ano: ' "$ulohy"
+    else
+        printf '\nZměna se projeví po startu serveru, ten teď neběží.\nSpustit ho (qsub server.sh)? Napiš ano: '
+    fi
+    read -r odpoved
+    if [ "$odpoved" != ano ]; then
+        echo "Bez restartu. Ručně: qdel <úloha mcp-metacentrum>; cd $adresar && qsub server.sh"
+        return 0
+    fi
+    if [ -n "$ulohy" ]; then
+        # shellcheck disable=SC2086  # víc čísel úloh oddělených mezerou
+        qdel $ulohy || { echo "qdel selhal." >&2; return 1; }
+        for ((i = 0; i < ${SCHVAL_CEKANI_S:-120}; i += 2)); do
+            [ -z "$(server_ulohy)" ] && break
+            sleep 2
+        done
+        if [ -n "$(server_ulohy)" ]; then
+            echo "Úloha $ulohy po qdel pořád je v PBS, nový server nespouštím (dva by soupeřily o tunel). Zkontroluj qstat a pak: cd $adresar && qsub server.sh" >&2
+            return 1
+        fi
+    fi
+    nova=$(cd "$adresar" && qsub server.sh) || { echo "qsub selhal." >&2; return 1; }
+    echo "Server odeslán jako $nova, průběh v $MCP_DATA/job-$nova.log."
+}
 
 main() {
     local adresar koren prefix upstream zmeny kod=() konf=() ostatni=() f odpoved
@@ -70,9 +109,13 @@ main() {
             echo "Změnily se závislosti a venv v $MCP_DATA chybí, spusť priprav.sh."
         fi
     fi
-    if [ ${#kod[@]} -gt 0 ]; then
-        echo "Změnil se kód serveru: projeví se až po restartu (qdel <úloha mcp-metacentrum>; cd $adresar && qsub server.sh)."
-    fi
+    # restart jen pro to, co běžící server načetl při startu
+    for f in "${kod[@]}" "${konf[@]}"; do
+        case "$f" in
+            "${prefix}schval.sh" | "${prefix}priprav.sh") ;;
+            *) restartuj "$adresar"; return ;;
+        esac
+    done
     return 0
 }
 

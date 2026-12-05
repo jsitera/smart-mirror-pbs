@@ -60,9 +60,11 @@ Agent změny jen pushuje na GitHub. Do MetaCentra se dostanou, až je schválí�
 
 Skript ukáže změněné soubory rozdělené na kód serveru, konfiguraci (kdo smí
 volat) a ostatní, pak celý diff. Schválí jen doslovné `ano` (`git merge
---ff-only`). Při změně kódu serveru vypíše, že je potřeba restart (`qdel` a
-`qsub`), při změně závislostí přeinstaluje venv. Na špinavém checkoutu nebo
-přepsané historii odmítne pokračovat.
+--ff-only`). Při změně závislostí přeinstaluje venv. Při změně kódu serveru,
+závislostí nebo konfigurace (server je čte jen při startu) se zeptá na restart:
+po dalším `ano` ukončí běžící úlohu `mcp-metacentrum` (`qdel`), počká, až
+z PBS zmizí, a odešle novou (`qsub server.sh`); jiné tvoje úlohy nechá být.
+Na špinavém checkoutu nebo přepsané historii odmítne pokračovat.
 
 ## Bezpečnost v kostce
 
