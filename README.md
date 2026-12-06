@@ -210,6 +210,53 @@ Tunel ověřuje klíč serveru sulis163 podle `llm-tunel-known_hosts` v tomto
 repu, otisk `SHA256:1peyFliM2CesGcHSyBR8cskP9oxzk6Z7XHXnAKQOBJ0`. Když se tunel
 nespojí, je chyba v `job-<číslo>.log` a úloha to zkouší znovu každých 10 s.
 
+## Proměna obrazu z kamery
+
+Třetí použití repa je pracovník pro stránku
+`https://smart-mirror.iotlab.zcu.cz/promena/` (přihlášení ZČU): obraz z kamery
+jde přes sulis163 do úlohy s modelem na kartě L40 nebo L40S a proměněný obraz
+se vrací zpět. Image `ghcr.io/jsitera/smart-mirror-promena`. Úloha nic
+neposlouchá: server běží jen na unixovém socketu ve scratchi (adresář 0700)
+a tunel na sulis163 vytvoří socket `video__<úloha>__<uzel>__<karta>__<model>__<konec>.sock`.
+Snímky z kamery se nikam neukládají, log serveru obsahuje jen čísla.
+
+Skripty: `promena-odeslat.sh` (odesílá úlohu) a `promena-pracovnik.sh` (vlastní
+úloha). Klíč tunelu je stejný jako u Qwen pracovníka
+(`/storage/plzen1/home/$USER/smart-mirror-llm/tunel_klic`), nic nového se
+správci sulis163 neposílá.
+
+### Jednou předem
+
+```bash
+git -C ~/smart-mirror-pbs pull
+D=/storage/plzen1/home/$USER/smart-mirror-promena
+mkdir -p $D && chmod 700 $D
+~/smart-mirror-pbs/promena-odeslat.sh --pull-only     # převod image na SIF, bez GPU (1 h)
+```
+
+### Spuštění
+
+```bash
+~/smart-mirror-pbs/promena-odeslat.sh --model falesny --walltime 1:00:00   # bez modelu, jen ověření cesty
+~/smart-mirror-pbs/promena-odeslat.sh --model streamdiffusion --zcu
+~/smart-mirror-pbs/promena-odeslat.sh --model krea --zcu
+~/smart-mirror-pbs/promena-odeslat.sh --model krea --nanecisto            # jen vypíše qsub
+```
+
+Úloha chce jednu kartu L40 nebo L40S (`gpu_mem=44gb:gpu_cap=sm_89`), 4 CPU,
+32 GB RAM, 40 GB scratch a výchozí walltime 2 h. Model `falesny` jen prohodí
+barevné kanály a ověří celou cestu bez vah. Na stránce může být najednou jeden
+návštěvník na úlohu; 15 minut před koncem walltime už úloha nová spojení
+nepřijímá. Stránka ukazuje model, kartu, fps, zpoždění a zbývající čas.
+
+Co se děje a kde:
+- `$D/job-<číslo>.log`: průběh úlohy (karta, konec walltime, tunel);
+- `$D/server-<číslo>.log`: server s modelem (načtení, počty, žádné snímky);
+- `$D/hf`: váhy modelů, stáhne je první úloha s daným modelem.
+
+Ukončení: `qdel <jobid>`; stránka pak ukáže „model teď neběží“. Když se tunel
+přeruší, úloha ho obnovuje s rostoucí pauzou (5 s až 5 min).
+
 ## Řídicí server MCP (`mcp/`)
 
 Server ve frontě `oven`, přes který agent na sulis143 uvidí stav PBS (fáze 1 jen
