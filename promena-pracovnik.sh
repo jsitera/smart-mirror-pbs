@@ -26,7 +26,7 @@
 #PBS -j oe
 
 IMAGE=ghcr.io/jsitera/smart-mirror-promena
-IMAGE_TAG=sha-07f5ed8
+IMAGE_TAG=sha-1453bad
 TUNEL_CIL=llm-tunel@sulis163.zcu.cz
 TUNEL_PORT=2222
 
@@ -111,18 +111,22 @@ KARTA_KRATKA=$(kratce "${KARTA:-neznama}" 40); KARTA_KRATKA=${KARTA_KRATKA#nvidi
 # uzlu se k němu nedostanou.
 SOCKDIR=$SCRATCHDIR/promena
 SERVER_SOCK=$SOCKDIR/pracovnik.sock
-RUN=(singularity run --nv --cleanenv --home "$SCRATCHDIR/home"
+SPOLECNE=(--nv --cleanenv --home "$SCRATCHDIR/home"
      -B "$D/hf:/data/hf" -B "$SOCKDIR" -B "$SCRATCHDIR/tmp:/tmp"
-     --env "HF_HOME=/data/hf,XDG_CACHE_HOME=/tmp/.cache,TRITON_CACHE_DIR=/tmp/triton,TORCHINDUCTOR_CACHE_DIR=/tmp/inductor"
-     "$SIF" --socket "$SERVER_SOCK" --model "$MODEL" --konec "$KONEC" --karta "$KARTA_KRATKA")
+     --env "HF_HOME=/data/hf,XDG_CACHE_HOME=/tmp/.cache,TRITON_CACHE_DIR=/tmp/triton,TORCHINDUCTOR_CACHE_DIR=/tmp/inductor,PROMENA_SDV2_ROOT=/tmp/sdv2")
+RUN=(singularity run "${SPOLECNE[@]}" "$SIF" --socket "$SERVER_SOCK" --model "$MODEL" --konec "$KONEC" --karta "$KARTA_KRATKA")
 TUNEL=(ssh -N -i "$KLIC" -p "$TUNEL_PORT"
        -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3
        -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$PROMENA_REPO/llm-tunel-known_hosts"
        -o AddressFamily=inet -o IdentitiesOnly=yes -o BatchMode=yes
        -R "/sockety/$SOCKET:$SERVER_SOCK" "$TUNEL_CIL")
 
+ZKOUSKA=(singularity exec "${SPOLECNE[@]}" "$SIF"
+         python3 -m pracovnik.zkouska --model "$MODEL" --karta "$KARTA_KRATKA")
+
 if [ -n "${NANECISTO:-}" ]; then
     echo "socket na sulis163: $SOCKET"
+    [ -n "${PROMENA_ZKOUSKA:-}" ] && echo "${ZKOUSKA[*]}"
     echo "${RUN[*]}"
     echo "${TUNEL[*]}"
     exit 0
@@ -132,6 +136,12 @@ echo "karta $KARTA, konec walltime $(date -d "@$KONEC" '+%F %T'), socket $SOCKET
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader || true
 mkdir -p "$D/hf" "$SOCKDIR" "$SCRATCHDIR/home" "$SCRATCHDIR/tmp"
 chmod 700 "$SOCKDIR"
+
+if [ -n "${PROMENA_ZKOUSKA:-}" ]; then
+    # Měření bez prohlížeče (syntetické snímky); výsledek je poslední řádek (JSON)
+    echo "Zkouška modelu $MODEL…"
+    "${ZKOUSKA[@]}" 2>&1 | tail -n 20 || echo "Zkouška selhala, pokračuji se serverem."
+fi
 
 "${RUN[@]}" > "$D/server-$JOB.log" 2>&1 &
 SERVER_PID=$!

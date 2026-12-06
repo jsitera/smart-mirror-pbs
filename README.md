@@ -240,8 +240,13 @@ mkdir -p $D && chmod 700 $D
 ~/smart-mirror-pbs/promena-odeslat.sh --model falesny --walltime 1:00:00   # bez modelu, jen ověření cesty
 ~/smart-mirror-pbs/promena-odeslat.sh --model streamdiffusion --zcu
 ~/smart-mirror-pbs/promena-odeslat.sh --model krea --zcu
+~/smart-mirror-pbs/promena-odeslat.sh --model streamdiffusion --zkouska   # nejdřív změří fps a zpoždění (v logu)
 ~/smart-mirror-pbs/promena-odeslat.sh --model krea --nanecisto            # jen vypíše qsub
 ```
+
+Po změně tagu image (`IMAGE_TAG` v `promena-pracovnik.sh`) je potřeba znovu
+`promena-odeslat.sh --pull-only`. StreamDiffusionV2 si při prvním startu stáhne
+do `$D/hf` asi 17 GB vah (Wan2.1 T2V 1.3B včetně textového kodéru T5).
 
 Úloha chce jednu kartu L40 nebo L40S (`gpu_mem=44gb:gpu_cap=sm_89`), 4 CPU,
 32 GB RAM, 40 GB scratch a výchozí walltime 2 h. Model `falesny` jen prohodí

@@ -5,12 +5,13 @@
 # Veřejná kopie pro frontend: https://github.com/jsitera/smart-mirror-pbs
 # (zdroj deploy/pbs/ v soukromém repu).
 #
-#   promena-odeslat.sh --model falesny|streamdiffusion|krea [--zcu] [--walltime H:MM:SS] [--nanecisto]
+#   promena-odeslat.sh --model falesny|streamdiffusion|krea [--zcu] [--walltime H:MM:SS] [--zkouska] [--nanecisto]
 #   promena-odeslat.sh --pull-only [--zcu] [--nanecisto]
 #
 #   --model       falesny = bez GPU modelu, jen ověření cesty; streamdiffusion; krea
 #   --zcu         fronta zcu (přednostní přístup ke kartám L40 a L40S)
 #   --walltime    délka úlohy, výchozí 2:00:00 (kratší se dřív spustí)
+#   --zkouska     před startem serveru změří fps a zpoždění (výsledek v logu úlohy)
 #   --pull-only   jen převod obrazu na SIF, bez GPU (poprvé a po změně tagu)
 #   --nanecisto   vypíše příkaz qsub, nic neodešle
 #
@@ -26,9 +27,10 @@ MODEL=
 ZCU=
 PULL=
 NANECISTO=
+ZKOUSKA=
 
 napoveda() {
-    sed -n '7,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '7,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     echo "promena-odeslat.sh: $1" >&2
     exit 2
 }
@@ -38,6 +40,7 @@ while [ $# -gt 0 ]; do
         --model) [ $# -ge 2 ] || napoveda "chybí hodnota --model"; MODEL=$2; shift ;;
         --zcu) ZCU=1 ;;
         --walltime) [ $# -ge 2 ] || napoveda "chybí hodnota --walltime"; WALLTIME=$2; shift ;;
+        --zkouska) ZKOUSKA=1 ;;
         --pull-only) PULL=1 ;;
         --nanecisto) NANECISTO=1 ;;
         *) napoveda "neznámá volba $1" ;;
@@ -65,6 +68,7 @@ fi
 
 PROMENNE="PROMENA_REPO=$REPO,PROMENA_WALLTIME_S=$SEKUND"
 [ -n "$MODEL" ] && PROMENNE="PROMENA_MODEL=$MODEL,$PROMENNE"
+[ -n "$ZKOUSKA" ] && PROMENNE+=",PROMENA_ZKOUSKA=1"
 [ -n "${PROMENA_DIR:-}" ] && PROMENNE+=",PROMENA_DIR=$PROMENA_DIR"
 [ -n "${PROMENA_TUNEL_KLIC:-}" ] && PROMENNE+=",PROMENA_TUNEL_KLIC=$PROMENA_TUNEL_KLIC"
 
