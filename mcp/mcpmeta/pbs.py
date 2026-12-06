@@ -1,6 +1,13 @@
-"""Backend pbs: jen čtení (qstat, pbsnodes), pevné argv, jen pole z bílé listiny."""
+"""Backend pbs: jen čtení (qstat, pbsnodes, výstupní soubory vlastních úloh), pevné argv.
+
+Souhrny (moje_ulohy, uzly, fronta) vracejí pole z bílé listiny; detail vlastní
+úlohy celý záznam qstat -x -f a vystup její standardní nebo chybový výstup
+(rozhodnutí uživatele 6. 12. 2026). Cizí úlohy nikdy."""
+import errno
 import json
+import os
 import re
+import stat
 import subprocess
 import time
 from typing import Callable
@@ -10,11 +17,6 @@ from .karty import ZNAME, typ_karty
 
 CISLO = re.compile(r'\d{1,12}(\.[a-z0-9.-]{1,64})?')
 FRONTY = ('gpu', 'zcu', 'oven')
-POLE_ULOHY = ('Job_Name', 'job_state', 'queue', 'exec_vnode',
-              'Resource_List.select', 'Resource_List.walltime', 'Resource_List.ngpus',
-              'Resource_List.ncpus', 'Resource_List.mem',
-              'resources_used.walltime', 'resources_used.cput', 'resources_used.mem', 'resources_used.ncpus',
-              'qtime', 'stime', 'mtime', 'Exit_status', 'comment')
 POLE_FRONTY = ('enabled', 'started', 'total_jobs', 'state_count', 'resources_max.walltime', 'max_run')
 NEDOSTUPNY = ('down', 'offline', 'unknown', 'unresolvable', 'maintenance')
 SKONCENE = ('F', 'X')
@@ -24,6 +26,10 @@ JEDNOTKY_MIB = {'kb': 1 / 1024, 'mb': 1, 'gb': 1024, 'tb': 1024 * 1024}
 RADEK_TABULKY = re.compile(r'(\d{1,12}(?:\[\d*\])?\.[A-Za-z0-9.-]{1,64})\s+(\S+)\s')
 MAX_ULOH = 50
 LIMIT_ULOHY_S = 60       # celý nástroj moje_ulohy (víc volání qstat)
+CIZI = 'úloha nenalezena nebo nepatří uživateli'   # stejná zpráva: neprozradí, že cizí úloha existuje
+VYCHOZI_DELKA = 64 * 1024
+MAX_DELKA = 256 * 1024
+CESTY = {'o': 'Output_Path', 'e': 'Error_Path'}
 
 
 def spust_prikaz(argv: list[str], timeout: int = 30) -> str:
@@ -76,14 +82,26 @@ def _mib(hodnota) -> int | None:
     return round(int(m[1]) * JEDNOTKY_MIB[m[2] or 'mb']) if m else None
 
 
+def _cesta(hodnota) -> str:
+    """Output_Path/Error_Path „stroj:/cesta“ → /cesta (na /storage dostupná z každého uzlu)."""
+    if not isinstance(hodnota, str) or not hodnota:
+        raise Chyba('úloha nemá cestu k výstupu')
+    cesta = hodnota.split(':', 1)[1] if ':' in hodnota else hodnota
+    if not cesta.startswith('/') or '\x00' in cesta:
+        raise Chyba('neplatná cesta k výstupu')
+    return cesta
+
+
 def _uzel(exec_host: str | None) -> str | None:
     return exec_host.split('/')[0].split('.')[0] if exec_host else None
 
 
 class PbsBackend:
     def __init__(self, login: str, spust: Callable[[list[str], int], str] = spust_prikaz,
-                 ted: Callable[[], float] = time.time, hodiny: Callable[[], float] = time.monotonic):
+                 ted: Callable[[], float] = time.time, hodiny: Callable[[], float] = time.monotonic,
+                 uid: int | None = None):
         self.login = login
+        self.uid = os.getuid() if uid is None else uid
         self.spust = spust
         self.ted = ted
         self.hodiny = hodiny
@@ -96,7 +114,8 @@ class PbsBackend:
         return max(1, min(30, int(zbyva)))
 
     def _patri(self, zaznam: dict) -> bool:
-        return str(zaznam.get('Job_Owner', '')).split('@')[0] == self.login
+        vlastnik = zaznam.get('Job_Owner')
+        return isinstance(vlastnik, str) and bool(self.login) and vlastnik.split('@')[0] == self.login
 
     def ulohy(self, dni: int) -> list[dict]:
         if type(dni) is not int or not 1 <= dni <= 14:
@@ -146,17 +165,68 @@ class PbsBackend:
                 cisla.append(m[1])
         return cisla
 
-    def detail(self, cislo: str) -> dict:
+    def _vlastni(self, cislo: str) -> tuple[str, dict]:
+        """Celý záznam úlohy (plné číslo, pole), jen když patří uživateli; jinak Chyba(CIZI)."""
         if not isinstance(cislo, str) or not CISLO.fullmatch(cislo):
             raise Chyba('neplatné číslo úlohy')
-        data = _json(self.spust(['qstat', '-x', '-f', '-F', 'json', cislo], 30), 'qstat')
+        try:
+            data = _json(self.spust(['qstat', '-x', '-f', '-F', 'json', cislo], 30), 'qstat')
+        except Chyba as e:
+            if 'Unknown Job Id' in str(e):
+                raise Chyba(CIZI) from None
+            raise
         ulohy = data.get('Jobs') or {}
         if len(ulohy) != 1:
-            raise Chyba('úloha nenalezena')
+            raise Chyba(CIZI)
         plne, u = next(iter(ulohy.items()))
-        if not self._patri(u):
-            raise Chyba('úloha nepatří uživateli')
-        return {'cislo': plne, **_vyber(u, POLE_ULOHY)}
+        # jen ta úloha, na kterou se agent ptal, a jen vlastní
+        if not isinstance(u, dict) or plne.split('.')[0] != cislo.split('.')[0] or not self._patri(u):
+            raise Chyba(CIZI)
+        return plne, u
+
+    def detail(self, cislo: str) -> dict:
+        plne, u = self._vlastni(cislo)
+        return {'cislo': plne, **u}
+
+    def vystup(self, cislo: str, druh: str = 'o', od: int | None = None, delka: int = VYCHOZI_DELKA) -> dict:
+        """Standardní (o) nebo chybový (e) výstup vlastní úlohy z cesty v qstat: bez `od`
+        posledních `delka` bajtů, jinak od bajtu `od`."""
+        if druh not in CESTY:
+            raise Chyba('druh je "o" (standardní výstup) nebo "e" (chybový)')
+        if od is not None and (type(od) is not int or od < 0):
+            raise Chyba('od musí být celé číslo ≥ 0')
+        if type(delka) is not int or not 1 <= delka <= MAX_DELKA:
+            raise Chyba(f'delka musí být celé číslo 1 až {MAX_DELKA}')
+        plne, u = self._vlastni(cislo)
+        spojeni = u.get('Join_Path')
+        if spojeni == 'oe' and druh == 'e':
+            raise Chyba('chybový výstup je spojený se standardním (Join_Path oe), použij druh="o"')
+        if spojeni == 'eo' and druh == 'o':
+            raise Chyba('standardní výstup je spojený s chybovým (Join_Path eo), použij druh="e"')
+        cesta = _cesta(u.get(CESTY[druh]))
+        zaklad = {'cislo': plne, 'cesta': cesta, 'stav_ulohy': u.get('job_state')}
+        try:
+            # O_NOFOLLOW: poslední složka nesmí být odkaz; O_NONBLOCK: roura nezablokuje
+            fd = os.open(cesta, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return {**zaklad, 'existuje': False,
+                    'zprava': 'soubor zatím není: PBS ho na tuto cestu zkopíruje po skončení úlohy'}
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise Chyba('výstup je symbolický odkaz') from None
+            raise Chyba(f'výstup nejde otevřít ({os.strerror(e.errno or 0)})') from None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise Chyba('výstup není běžný soubor')
+            if st.st_uid != self.uid:
+                raise Chyba('soubor výstupu nepatří uživateli')
+            zacatek = max(0, st.st_size - delka) if od is None else min(od, st.st_size)
+            data = os.pread(fd, delka, zacatek)
+        finally:
+            os.close(fd)
+        return {**zaklad, 'existuje': True, 'velikost': st.st_size, 'od': zacatek, 'do': zacatek + len(data),
+                'text': data.decode('utf-8', 'replace')}
 
     def kapacita(self, karty: str | None = None) -> list[dict]:
         if karty is not None and karty not in ZNAME:

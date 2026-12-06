@@ -2,13 +2,15 @@
 
 Server běží jako úloha ve frontě `oven` pod tvým účtem, takže má lístek Kerberos
 z PBS. Agent (Claude na sulis143) se k němu dostane přes sulis163 a vidí jen
-pevně dané výpisy:
+pevně dané výpisy, a to jen o tvých úlohách (cizí úlohy, které `qstat`
+také ukáže, server nevrací):
 
 | nástroj | co vrací |
 |---|---|
 | `stav_serveru` | aktivní commit, čistý checkout, zbývající walltime serveru, pauza |
 | `moje_ulohy(dni=2)` | tvoje běžící, čekající a nedávno skončené úlohy (vybraná pole) |
-| `uloha(cislo)` | detail jedné tvé úlohy, bez `Variable_List`, `Submit_arguments` a cest k výstupům |
+| `uloha(cislo)` | celý záznam jedné tvé úlohy (`qstat -x -f`, i `Variable_List` a cesty k výstupům) |
+| `vystup(cislo, druh, od, delka)` | standardní nebo chybový výstup tvé úlohy ze souboru v `Output_Path`/`Error_Path` (konec nebo stránka, nejvýš 256 KiB; PBS ho zapíše až po skončení úlohy) |
 | `uzly(karty)` | souhrn uzlů s GPU podle typu karty (l40, h100nvl, …), kolik karet je volných |
 | `fronta(jmeno)` | limity a počty úloh ve frontě `gpu`, `zcu` nebo `oven` |
 

@@ -24,8 +24,9 @@ from .repo import stav_repa
 
 KLIENT: ContextVar[Klient | None] = ContextVar('klient', default=None)
 
-POKYNY = ('Řídicí server pro MetaCentrum PBS uživatele (fáze 1: jen čtení). Vrací vybraná pole o vlastních '
-          'úlohách, souhrny uzlů podle typu karty a limity front gpu, zcu a oven.')
+POKYNY = ('Řídicí server pro MetaCentrum PBS uživatele (fáze 1: jen čtení). Vrací souhrn vlastních úloh, '
+          'celý záznam qstat -x -f a standardní či chybový výstup vlastní úlohy, souhrny uzlů podle typu '
+          'karty a limity front gpu, zcu a oven. Cizí úlohy nevrací.')
 
 
 def _token(scope) -> str:
@@ -100,8 +101,18 @@ def vytvor_aplikaci(backend: Backend, konf: Konfigurace, audit: Audit, repo: Pat
 
     @mcp.tool()
     async def uloha(cislo: str) -> dict:
-        """Detail jedné úlohy uživatele (jen vybraná pole). Číslo např. 26173168 nebo 26173168.pbs-m1.metacentrum.cz."""
+        """Celý záznam jedné vlastní úlohy (qstat -x -f: zdroje, Variable_List, Output_Path, …).
+        Číslo např. 26173168 nebo 26173168.pbs-m1.metacentrum.cz."""
         return await proved('uloha', {'cislo': cislo}, lambda: backend.detail(cislo))
+
+    @mcp.tool()
+    async def vystup(cislo: str, druh: str = 'o', od: int | None = None, delka: int = 65536) -> dict:
+        """Standardní (druh="o") nebo chybový (druh="e") výstup vlastní úlohy ze souboru v Output_Path/
+        Error_Path. Bez `od` posledních `delka` bajtů (nejvýš 262144), s `od` od daného bajtu (stránkování
+        podle `velikost`, `od`, `do`). PBS soubor zapíše až po skončení úlohy, do té doby existuje=false;
+        při Join_Path oe je chybový výstup ve standardním."""
+        return await proved('vystup', {'cislo': cislo, 'druh': druh, 'od': od, 'delka': delka},
+                            lambda: backend.vystup(cislo, druh, od, delka))
 
     @mcp.tool()
     async def uzly(karty: str | None = None) -> list[dict]:
