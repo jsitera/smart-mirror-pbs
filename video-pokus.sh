@@ -26,7 +26,7 @@
 #PBS -k oed
 
 IMAGE=ghcr.io/jsitera/smart-mirror-video-pokus
-IMAGE_TAG=sha-c738a07
+IMAGE_TAG=sha-c9c3cab
 
 set -euo pipefail
 umask 077
