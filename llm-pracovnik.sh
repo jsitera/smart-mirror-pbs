@@ -53,7 +53,7 @@ fi
 set -euo pipefail
 umask 077
 
-LLM_DIR=${LLM_DIR:-/storage/plzen1/home/$USER/smart-mirror-llm}
+LLM_DIR=${LLM_DIR:-/storage/plzen1/home/${USER:-$(id -un)}/smart-mirror-llm}
 LLM_REPO=${LLM_REPO:?úlohu odešli přes llm-odeslat.sh (chybí LLM_REPO)}
 SIF=$LLM_DIR/smart-mirror-llm-$IMAGE_TAG.sif
 JOB=${PBS_JOBID%%.*}

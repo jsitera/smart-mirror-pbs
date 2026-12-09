@@ -69,7 +69,7 @@ if [ "$KARTY" != velke ]; then
 fi
 
 # GPU úloha má malý scratch a obraz si nepřevádí: bez SIF nejdřív --pull-only
-DATA=${LLM_DIR:-/storage/plzen1/home/$USER/smart-mirror-llm}
+DATA=${LLM_DIR:-/storage/plzen1/home/${USER:-$(id -un)}/smart-mirror-llm}
 TAG=$(sed -n 's/^IMAGE_TAG=//p' "$REPO/llm-pracovnik.sh")
 if [ -z "$PULL" ] && [ ! -f "$DATA/smart-mirror-llm-$TAG.sif" ]; then
     echo "llm-odeslat.sh: chybí $DATA/smart-mirror-llm-$TAG.sif, nejdřív llm-odeslat.sh --pull-only" >&2
