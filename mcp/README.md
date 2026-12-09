@@ -70,8 +70,10 @@ Na špinavém checkoutu nebo přepsané historii odmítne pokračovat.
 
 ## Bezpečnost v kostce
 
-- Server spouští jen `qstat` a `pbsnodes` s pevnými argumenty bez shellu a vrací
-  jen pole z bílé listiny. Čísla úloh ověřuje, cizí úlohy odmítne.
+- Server spouští jen `qstat` a `pbsnodes` s pevnými argumenty bez shellu. Souhrny
+  vracejí pole z bílé listiny, `uloha` celý záznam a `vystup` výstup, ale jen
+  u tvých úloh (`Job_Owner`): cizí úlohy odmítne stejnou chybou jako
+  neexistující a cizí soubor neotevře.
 - Klient se prokazuje tokenem. V `konfigurace.toml` je jen jeho otisk sha256,
   token zůstává na sulis143.
 - Na sulis163 smí klíč serveru (`mcp-tunel`) jen vytvořit socket ve vlastním
