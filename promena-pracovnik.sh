@@ -20,8 +20,9 @@
 #
 #PBS -N promena
 # L40 a L40S (48 GB, v PBS gpu_mem 46068mb, gpu_cap jen sm_89). Scratch na
-# cache torch/triton a tmp, váhy jsou na storage (PROMENA_DIR/hf).
-#PBS -l select=1:ncpus=4:ngpus=1:gpu_mem=44gb:gpu_cap=sm_89:mem=32gb:scratch_local=40gb
+# cache torch/triton a tmp, váhy jsou na storage (PROMENA_DIR/hf). RAM 64 GB:
+# StreamDiffusionV2 s 32 GB při načtení vah (T5 umt5-xxl) skončil OOM.
+#PBS -l select=1:ncpus=4:ngpus=1:gpu_mem=44gb:gpu_cap=sm_89:mem=64gb:scratch_local=40gb
 #PBS -l walltime=2:00:00
 #PBS -j oe
 # Výstup úlohy průběžně přímo na Output_Path (ne až po skončení), aby ho
