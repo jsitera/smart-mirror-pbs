@@ -210,7 +210,8 @@ class PbsBackend:
             fd = os.open(cesta, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         except FileNotFoundError:
             return {**zaklad, 'existuje': False,
-                    'zprava': 'soubor zatím není: PBS ho na tuto cestu zkopíruje po skončení úlohy'}
+                    'zprava': 'soubor zatím není: s qsub -k oed ho PBS zapisuje průběžně (NFS na uzlu serveru '
+                              'může nový soubor ukázat až asi za minutu), jinak ho zkopíruje po skončení úlohy'}
         except OSError as e:
             if e.errno == errno.ELOOP:
                 raise Chyba('výstup je symbolický odkaz') from None

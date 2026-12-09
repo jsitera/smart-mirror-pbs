@@ -27,6 +27,9 @@
 #PBS -l select=1:ncpus=4:ngpus=1:gpu_mem=20gb:gpu_cap=compute_80:mem=32gb:scratch_local=40gb
 #PBS -l walltime=3:00:00
 #PBS -j oe
+# Výstup úlohy průběžně přímo na Output_Path (ne až po skončení), aby ho
+# nástroj vystup serveru MCP četl i za běhu; ověřeno 9. 12. 2026.
+#PBS -k oed
 
 set -euo pipefail
 umask 077   # log i soubor s URL obsahují token

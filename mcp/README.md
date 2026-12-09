@@ -10,7 +10,7 @@ také ukáže, server nevrací):
 | `stav_serveru` | aktivní commit, čistý checkout, zbývající walltime serveru, pauza |
 | `moje_ulohy(dni=2)` | tvoje běžící, čekající a nedávno skončené úlohy (vybraná pole) |
 | `uloha(cislo)` | celý záznam jedné tvé úlohy (`qstat -x -f`, i `Variable_List` a cesty k výstupům) |
-| `vystup(cislo, druh, od, delka)` | standardní nebo chybový výstup tvé úlohy ze souboru v `Output_Path`/`Error_Path` (konec nebo stránka, nejvýš 256 KiB; PBS ho zapíše až po skončení úlohy) |
+| `vystup(cislo, druh, od, delka)` | standardní nebo chybový výstup tvé úlohy ze souboru v `Output_Path`/`Error_Path` (konec nebo stránka, nejvýš 256 KiB; u úloh s `qsub -k oed`, jako jsou naše skripty, i za běhu, jinak až po skončení) |
 | `uzly(karty)` | souhrn uzlů s GPU podle typu karty (l40, h100nvl, …), kolik karet je volných |
 | `fronta(jmeno)` | limity a počty úloh ve frontě `gpu`, `zcu` nebo `oven` |
 

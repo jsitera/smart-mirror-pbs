@@ -109,8 +109,9 @@ def vytvor_aplikaci(backend: Backend, konf: Konfigurace, audit: Audit, repo: Pat
     async def vystup(cislo: str, druh: str = 'o', od: int | None = None, delka: int = 65536) -> dict:
         """Standardní (druh="o") nebo chybový (druh="e") výstup vlastní úlohy ze souboru v Output_Path/
         Error_Path. Bez `od` posledních `delka` bajtů (nejvýš 262144), s `od` od daného bajtu (stránkování
-        podle `velikost`, `od`, `do`). PBS soubor zapíše až po skončení úlohy, do té doby existuje=false;
-        při Join_Path oe je chybový výstup ve standardním."""
+        podle `velikost`, `od`, `do`). Úlohy odeslané s `qsub -k oed` (naše skripty) zapisují výstup
+        průběžně, ostatní až po skončení (do té doby existuje=false); nový soubor může NFS ukázat až asi
+        za minutu. Při Join_Path oe je chybový výstup ve standardním."""
         return await proved('vystup', {'cislo': cislo, 'druh': druh, 'od': od, 'delka': delka},
                             lambda: backend.vystup(cislo, druh, od, delka))
 

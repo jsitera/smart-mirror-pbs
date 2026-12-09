@@ -1,2 +1,2 @@
 """Řídicí server MCP pro MetaCentrum PBS (docs/superpowers/specs/2026-12-02-metacentrum-mcp-design.md)."""
-VERZE = '0.2.0'
+VERZE = '0.2.1'

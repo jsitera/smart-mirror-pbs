@@ -17,6 +17,9 @@
 #PBS -q oven
 #PBS -l select=1:ncpus=1:mem=512mb
 #PBS -l walltime=720:00:00
+# Výstup úlohy průběžně přímo na Output_Path (ne až po skončení), aby ho
+# nástroj vystup serveru MCP četl i za běhu; ověřeno 9. 12. 2026.
+#PBS -k oed
 set -uo pipefail
 
 MCP_DATA=${MCP_DATA:-/storage/plzen1/home/$USER/mcp-metacentrum}
