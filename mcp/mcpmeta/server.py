@@ -118,7 +118,10 @@ def vytvor_aplikaci(backend: Backend, konf: Konfigurace, audit: Audit, repo: Pat
     @mcp.tool()
     async def uzly(karty: str | None = None) -> list[dict]:
         """Souhrn uzlů s GPU podle typu karty (l40, h100nvl, h100, rtxpro6000, a40, a100, jine):
-        počet uzlů, karet celkem a volných, gpu_cap, gpu_mem, spec, ncpus, paměť."""
+        počet uzlů, karet celkem a volných, gpu_cap, gpu_mem, spec, ncpus, paměť. `volnych` jsou karty
+        bez přidělené úlohy na uzlech bez vyhrazené fronty; karty uzlů vyhrazených frontě (typicky
+        maintenance) jsou zvlášť ve `vyhrazenych_fronte`. Je to horní mez: rezervace (`uzlu_s_rezervaci`)
+        a plánovač mohou kartu držet i tak."""
         return await proved('uzly', {'karty': karty}, lambda: backend.kapacita(karty))
 
     @mcp.tool()

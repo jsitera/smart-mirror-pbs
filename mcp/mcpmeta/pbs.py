@@ -243,12 +243,21 @@ class PbsBackend:
             typ = typ_karty(cap, mem)
             if karty is not None and typ != karty:
                 continue
-            r = souhrn.setdefault(typ, {'karty': typ, 'uzlu': 0, 'karet': 0, 'volnych': 0, 'gpu_cap': set(),
+            r = souhrn.setdefault(typ, {'karty': typ, 'uzlu': 0, 'karet': 0, 'volnych': 0, 'vyhrazenych_fronte': 0,
+                                        'vyhrazene_fronty': set(), 'uzlu_s_rezervaci': 0, 'gpu_cap': set(),
                                         'gpu_mem_mb': set(), 'spec': set(), 'ncpus': set(), 'mem_gb': set()})
             r['uzlu'] += 1
             r['karet'] += ngpus
             stav = str(uzel.get('state', ''))
-            if not any(s in stav for s in NEDOSTUPNY):
+            # uzel s atributem queue bere jen úlohy té fronty (typicky maintenance): jeho karty
+            # z běžné fronty nejdou dostat, i když nemají přidělenou úlohu (9. 12. 2026)
+            fronta = uzel.get('queue')
+            if uzel.get('resv'):
+                r['uzlu_s_rezervaci'] += 1
+            if fronta:
+                r['vyhrazenych_fronte'] += ngpus
+                r['vyhrazene_fronty'].add(str(fronta))
+            elif not any(s in stav for s in NEDOSTUPNY):
                 prirazeno = int((uzel.get('resources_assigned') or {}).get('ngpus') or 0)
                 r['volnych'] += max(ngpus - prirazeno, 0)
             for klic, hodnota in (('gpu_cap', cap), ('gpu_mem_mb', mem), ('spec', ra.get('spec')),
