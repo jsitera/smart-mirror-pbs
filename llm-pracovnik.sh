@@ -13,9 +13,9 @@
 #   tunel_klic: ssh-keygen -t ed25519 -N '' -C llm-pracovnik -f …/smart-mirror-llm/tunel_klic
 #               (veřejnou část .pub poslat správci sulis163)
 #   pracovnik_klic: klíč pracovníka ze sulis163 (LLM_PRACOVNIK_KEY), práva 0600
-#   ~/smart-mirror-pbs/llm-odeslat.sh --pull-only     # převod obrazu bez GPU
+#   /storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --pull-only     # převod obrazu bez GPU
 #
-# Spuštění: ~/smart-mirror-pbs/llm-odeslat.sh [--zcu] [--karty velke|l40] [--pocet N] [--walltime H:MM:SS]
+# Spuštění: /storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh [--zcu] [--karty velke|l40] [--pocet N] [--walltime H:MM:SS]
 # Log: $LLM_DIR/job-<číslo>.log; ukončení: qdel <jobid>
 #
 #PBS -N llm-pracovnik

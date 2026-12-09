@@ -12,9 +12,9 @@
 #   mkdir -p /storage/plzen1/home/$USER/smart-mirror-promena
 #   chmod 700 /storage/plzen1/home/$USER/smart-mirror-promena
 #   klíč tunelu je společný s llm pracovníkem: …/smart-mirror-llm/tunel_klic
-#   ~/smart-mirror-pbs/promena-odeslat.sh --pull-only     # převod obrazu bez GPU
+#   /storage/plzen1/home/$USER/smart-mirror-pbs/promena-odeslat.sh --pull-only     # převod obrazu bez GPU
 #
-# Spuštění: ~/smart-mirror-pbs/promena-odeslat.sh --model falesny|streamdiffusion|krea [--zcu]
+# Spuštění: /storage/plzen1/home/$USER/smart-mirror-pbs/promena-odeslat.sh --model falesny|streamdiffusion|krea [--zcu]
 # Log: $PROMENA_DIR/job-<číslo>.log; ukončení: qdel <jobid>
 # Snímky z kamery se nikam neukládají; log serveru obsahuje jen čísla.
 #

@@ -4,7 +4,7 @@
 # konfiguraci a ostatní), celý diff a po doslovném „ano“ udělá git merge --ff-only.
 # Server sám běží jen ze schváleného checkoutu; kód se projeví až restartem úlohy.
 #
-#   ~/smart-mirror-pbs/mcp/schval.sh
+#   /storage/plzen1/home/$USER/smart-mirror-pbs/mcp/schval.sh
 #
 # Po schválení změny kódu serveru, závislostí nebo konfigurace (server je čte jen
 # při startu) nabídne restart: po dalším „ano“ qdel běžící úlohy mcp-metacentrum,

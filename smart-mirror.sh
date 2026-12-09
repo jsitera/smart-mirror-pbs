@@ -5,18 +5,18 @@
 # (zdroj je deploy/pbs/ v soukromém repu jsitera/smart-mirror).
 #
 # Jednou předem na frontendu (adresář na storage, token k gated facebook/sam3):
-#   git clone https://github.com/jsitera/smart-mirror-pbs ~/smart-mirror-pbs
+#   git clone https://github.com/jsitera/smart-mirror-pbs /storage/plzen1/home/$USER/smart-mirror-pbs
 #   mkdir -p ~/smart-mirror && chmod 700 ~/smart-mirror
 #   (umask 077; cat > ~/smart-mirror/hf_token)      # vložit HF token, Ctrl-D
 #
 # Poprvé (a po změně tagu image) převést image na SIF bez GPU, ať úloha
 # na GPU nečeká na stahování (-l na příkazové řádce přebije #PBS níže):
 #   qsub -v PULL_ONLY=1 -l select=1:ncpus=2:mem=16gb:scratch_local=40gb -l walltime=1:00:00 \
-#     ~/smart-mirror-pbs/smart-mirror.sh
+#     /storage/plzen1/home/$USER/smart-mirror-pbs/smart-mirror.sh
 #
 # Spuštění z frontendu:
-#   git -C ~/smart-mirror-pbs pull && qsub ~/smart-mirror-pbs/smart-mirror.sh
-#   qsub -v SM_DIR=/storage/<lokalita>/home/$USER/smart-mirror ~/smart-mirror-pbs/smart-mirror.sh
+#   git -C /storage/plzen1/home/$USER/smart-mirror-pbs pull && qsub /storage/plzen1/home/$USER/smart-mirror-pbs/smart-mirror.sh
+#   qsub -v SM_DIR=/storage/<lokalita>/home/$USER/smart-mirror /storage/plzen1/home/$USER/smart-mirror-pbs/smart-mirror.sh
 #
 # Výstup úlohy je průběžně v $SM_DIR/job-<jobid>.log (soubor .o přijde až po konci).
 # Až úloha poběží, v $SM_DIR/connect-<jobid>.txt je příkaz pro tunel a URL.

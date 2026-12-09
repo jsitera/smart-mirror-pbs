@@ -26,8 +26,8 @@ sulis143 (Claude Code)          sulis163 :2222 (sshd-tunel)            MetaCentr
 ## Jednou předem (na frontendu)
 
 ```bash
-git clone https://github.com/jsitera/smart-mirror-pbs ~/smart-mirror-pbs   # pokud ještě není
-~/smart-mirror-pbs/mcp/priprav.sh
+git clone https://github.com/jsitera/smart-mirror-pbs /storage/plzen1/home/$USER/smart-mirror-pbs   # pokud ještě není
+/storage/plzen1/home/$USER/smart-mirror-pbs/mcp/priprav.sh
 ```
 
 `priprav.sh` založí `/storage/plzen1/home/$USER/mcp-metacentrum` (0700) s venv
@@ -42,7 +42,7 @@ Vypíše veřejnou část klíče: tu pošli správci sulis163 (patří do
 ## Spuštění a ukončení
 
 ```bash
-cd ~/smart-mirror-pbs/mcp && qsub server.sh     # oven, 720 h, 1 CPU, 512 MB
+cd /storage/plzen1/home/$USER/smart-mirror-pbs/mcp && qsub server.sh     # oven, 720 h, 1 CPU, 512 MB
 qdel <úloha>                                     # vypnutí
 ```
 
@@ -57,7 +57,7 @@ Po 720 h úloha skončí a je potřeba odeslat novou (zbývající čas ukazuje
 Agent změny jen pushuje na GitHub. Do MetaCentra se dostanou, až je schválíš:
 
 ```bash
-~/smart-mirror-pbs/mcp/schval.sh
+/storage/plzen1/home/$USER/smart-mirror-pbs/mcp/schval.sh
 ```
 
 Skript ukáže změněné soubory rozdělené na kód serveru, konfiguraci (kdo smí

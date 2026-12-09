@@ -8,7 +8,7 @@
 #
 # Předem jednou: priprav.sh (datový adresář, venv z modulu Pythonu, klíč tunelu).
 # Spuštění z adresáře checkoutu (kód se čte odtud, PBS_O_WORKDIR):
-#   cd ~/smart-mirror-pbs/mcp && qsub server.sh
+#   cd /storage/plzen1/home/$USER/smart-mirror-pbs/mcp && qsub server.sh
 # Ukončení: qdel <úloha>. Pauza zápisových operací (od fáze 2): touch $MCP_DATA/PAUZA
 # Logy: $MCP_DATA/job-<úloha>.log (tento skript, tunel), server-<úloha>.log (server).
 # Na zkoušku: NANECISTO=1 bash server.sh (jen vypíše příkazy).

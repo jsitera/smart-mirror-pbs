@@ -15,14 +15,14 @@ v soukromém repu, sem se kopíruje při každé změně tagu image.
 ## Jednou předem (na frontendu)
 
 ```bash
-git clone https://github.com/jsitera/smart-mirror-pbs ~/smart-mirror-pbs
+git clone https://github.com/jsitera/smart-mirror-pbs /storage/plzen1/home/$USER/smart-mirror-pbs
 mkdir -p ~/smart-mirror && chmod 700 ~/smart-mirror
 (umask 077; cat > ~/smart-mirror/hf_token)      # vložit token Hugging Face, Ctrl-D
 ```
 
 Token potřebuje přístup ke gated modelu `facebook/sam3`.
 
-Spouštěcí soubory jsou v `~/smart-mirror-pbs`. Data jsou zvlášť v `~/smart-mirror`:
+Spouštěcí soubory jsou v `/storage/plzen1/home/$USER/smart-mirror-pbs`. Data jsou zvlášť v `~/smart-mirror`:
 - SIF image;
 - váhy modelů;
 - token;
@@ -37,9 +37,9 @@ předem jako úlohu bez GPU, ať GPU úloha nečeká na stahování několika GB
 Parametry `-l` na příkazové řádce přebijí `#PBS` ve skriptu:
 
 ```bash
-git -C ~/smart-mirror-pbs pull
+git -C /storage/plzen1/home/$USER/smart-mirror-pbs pull
 qsub -v PULL_ONLY=1 -l select=1:ncpus=2:mem=16gb:scratch_local=40gb -l walltime=1:00:00 \
-  ~/smart-mirror-pbs/smart-mirror.sh
+  /storage/plzen1/home/$USER/smart-mirror-pbs/smart-mirror.sh
 ```
 
 Hotovo je, až je v `~/smart-mirror` soubor `smart-mirror-sha-….sif` bez
@@ -49,15 +49,15 @@ archiv a dočasné soubory Singularity. Když SIF chybí, udělá převod i GPU 
 ## Spuštění
 
 ```bash
-git -C ~/smart-mirror-pbs pull
-qsub ~/smart-mirror-pbs/smart-mirror.sh
+git -C /storage/plzen1/home/$USER/smart-mirror-pbs pull
+qsub /storage/plzen1/home/$USER/smart-mirror-pbs/smart-mirror.sh
 ```
 
 Pokud `$HOME` na výpočetním uzlu neukazuje na stejnou storage jako na
 frontendu, zadej adresář s daty výslovně:
 
 ```bash
-qsub -v SM_DIR=/storage/<lokalita>/home/$USER/smart-mirror ~/smart-mirror-pbs/smart-mirror.sh
+qsub -v SM_DIR=/storage/<lokalita>/home/$USER/smart-mirror /storage/plzen1/home/$USER/smart-mirror-pbs/smart-mirror.sh
 ```
 
 Úloha chce jednu GPU od Ampere výš (`gpu_cap=compute_80`, aspoň 20 GB). Hodí se
@@ -142,7 +142,7 @@ Ručně `qsub` nevolej, `llm-odeslat.sh` předá úloze cestu k repu a délku wa
 Data jsou na storage plzen1, ať je úloha najde z kteréhokoli uzlu:
 
 ```bash
-git clone https://github.com/jsitera/smart-mirror-pbs ~/smart-mirror-pbs   # pokud ještě není
+git clone https://github.com/jsitera/smart-mirror-pbs /storage/plzen1/home/$USER/smart-mirror-pbs   # pokud ještě není
 D=/storage/plzen1/home/$USER/smart-mirror-llm
 mkdir -p $D && chmod 700 $D
 ssh-keygen -t ed25519 -N '' -C llm-pracovnik -f $D/tunel_klic
@@ -158,8 +158,8 @@ Bez obou souborů úloha hned skončí s hláškou, co chybí.
 ### Převod image (poprvé a po změně tagu)
 
 ```bash
-git -C ~/smart-mirror-pbs pull
-~/smart-mirror-pbs/llm-odeslat.sh --pull-only
+git -C /storage/plzen1/home/$USER/smart-mirror-pbs pull
+/storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --pull-only
 ```
 
 Úloha bez GPU (1 h, 60 GB scratch) převede image na
@@ -169,11 +169,11 @@ do `$D/hf` a další je vezmou odtud.
 ### Spuštění
 
 ```bash
-~/smart-mirror-pbs/llm-odeslat.sh                     # velké karty (H100, H100 NVL, RTX PRO 6000)
-~/smart-mirror-pbs/llm-odeslat.sh --zcu --karty l40   # L40 a L40S, fronta zcu (přednost na nich)
-~/smart-mirror-pbs/llm-odeslat.sh --pocet 3           # tři úlohy, každá jedna karta
-~/smart-mirror-pbs/llm-odeslat.sh --walltime 8:00:00  # výchozí 4:00:00
-~/smart-mirror-pbs/llm-odeslat.sh --zcu --nanecisto   # jen vypíše qsub
+/storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh                     # velké karty (H100, H100 NVL, RTX PRO 6000)
+/storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --zcu --karty l40   # L40 a L40S, fronta zcu (přednost na nich)
+/storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --pocet 3           # tři úlohy, každá jedna karta
+/storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --walltime 8:00:00  # výchozí 4:00:00
+/storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --zcu --nanecisto   # jen vypíše qsub
 ```
 
 Úloha chce jednu GPU, 4 CPU, 32 GB RAM, 20 GB scratch a 4 hodiny. Je to záměrně
@@ -228,20 +228,20 @@ správci sulis163 neposílá.
 ### Jednou předem
 
 ```bash
-git -C ~/smart-mirror-pbs pull
+git -C /storage/plzen1/home/$USER/smart-mirror-pbs pull
 D=/storage/plzen1/home/$USER/smart-mirror-promena
 mkdir -p $D && chmod 700 $D
-~/smart-mirror-pbs/promena-odeslat.sh --pull-only     # převod image na SIF, bez GPU (1 h)
+/storage/plzen1/home/$USER/smart-mirror-pbs/promena-odeslat.sh --pull-only     # převod image na SIF, bez GPU (1 h)
 ```
 
 ### Spuštění
 
 ```bash
-~/smart-mirror-pbs/promena-odeslat.sh --model falesny --walltime 1:00:00   # bez modelu, jen ověření cesty
-~/smart-mirror-pbs/promena-odeslat.sh --model streamdiffusion --zcu
-~/smart-mirror-pbs/promena-odeslat.sh --model krea --zcu
-~/smart-mirror-pbs/promena-odeslat.sh --model streamdiffusion --zkouska   # nejdřív změří fps a zpoždění (v logu)
-~/smart-mirror-pbs/promena-odeslat.sh --model krea --nanecisto            # jen vypíše qsub
+/storage/plzen1/home/$USER/smart-mirror-pbs/promena-odeslat.sh --model falesny --walltime 1:00:00   # bez modelu, jen ověření cesty
+/storage/plzen1/home/$USER/smart-mirror-pbs/promena-odeslat.sh --model streamdiffusion --zcu
+/storage/plzen1/home/$USER/smart-mirror-pbs/promena-odeslat.sh --model krea --zcu
+/storage/plzen1/home/$USER/smart-mirror-pbs/promena-odeslat.sh --model streamdiffusion --zkouska   # nejdřív změří fps a zpoždění (v logu)
+/storage/plzen1/home/$USER/smart-mirror-pbs/promena-odeslat.sh --model krea --nanecisto            # jen vypíše qsub
 ```
 
 Po změně tagu image (`IMAGE_TAG` v `promena-pracovnik.sh`) je potřeba znovu
@@ -271,9 +271,9 @@ přes `schval.sh` jsou v [mcp/README.md](mcp/README.md).
 Před prvním spuštěním zkušební úloha ověří předpoklady:
 
 ```bash
-git -C ~/smart-mirror-pbs pull
-qsub ~/smart-mirror-pbs/mcp/overeni-oven.sh                 # nebo s -v VM_HOST=<adresa VM v cloudu>
-bash ~/smart-mirror-pbs/mcp/overeni-oven.sh --nanecisto     # jen vypíše, co by zkoušela
+git -C /storage/plzen1/home/$USER/smart-mirror-pbs pull
+qsub /storage/plzen1/home/$USER/smart-mirror-pbs/mcp/overeni-oven.sh                 # nebo s -v VM_HOST=<adresa VM v cloudu>
+bash /storage/plzen1/home/$USER/smart-mirror-pbs/mcp/overeni-oven.sh --nanecisto     # jen vypíše, co by zkoušela
 ```
 
 Nic nemění, jen čte a zkouší spojení. Výsledky (`OVERENI <bod> OK|CHYBA …`) jsou

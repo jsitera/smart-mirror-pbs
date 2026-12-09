@@ -6,7 +6,7 @@
 #     s ověřením hashů; jméno modulu do $MCP_DATA/venv-modul pro server.sh;
 #   - klíč tunelu tunel_klic, jen když chybí (veřejnou část pošli správci sulis163).
 #
-#   ~/smart-mirror-pbs/mcp/priprav.sh
+#   /storage/plzen1/home/$USER/smart-mirror-pbs/mcp/priprav.sh
 set -euo pipefail
 
 ADRESAR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
