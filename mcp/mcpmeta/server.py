@@ -1,4 +1,4 @@
-"""Server MCP (fáze 1, jen čtení): streamable HTTP bez stavu na unixovém socketu.
+"""Server MCP (fáze 1 a 1b, jen čtení): streamable HTTP bez stavu na unixovém socketu.
 
     MCP_SOCKET=… MCP_DATA=… MCP_REPO=… [MCP_KONEC=<epoch>] python -m mcpmeta.server
 
@@ -21,12 +21,14 @@ from .backend import Backend, Chyba
 from .konfigurace import Klient, Konfigurace
 from .pbs import PbsBackend
 from .repo import stav_repa
+from .soubory import Soubory
 
 KLIENT: ContextVar[Klient | None] = ContextVar('klient', default=None)
 
 POKYNY = ('Řídicí server pro MetaCentrum PBS uživatele (fáze 1: jen čtení). Vrací souhrn vlastních úloh, '
           'celý záznam qstat -x -f a standardní či chybový výstup vlastní úlohy, souhrny uzlů podle typu '
-          'karty a limity front gpu, zcu a oven. Cizí úlohy nevrací.')
+          'karty a limity front gpu, zcu a oven. Cizí úlohy nevrací. S právem soubory čte soubory, '
+          'vypisuje adresáře a počítá postup archivatoria jen ve schválených kořenech (konfigurace.toml).')
 
 
 def _token(scope) -> str:
@@ -58,17 +60,18 @@ class Overeni:
 
 
 def vytvor_aplikaci(backend: Backend, konf: Konfigurace, audit: Audit, repo: Path, data: Path,
-                    konec: float | None):
+                    konec: float | None, soubory: Soubory | None = None):
     mcp = MCPServer('metacentrum', version=VERZE, instructions=POKYNY)
     # kód serveru je v paměti z commitu při startu; schval.sh může checkout posunout dál
     spusteny = stav_repa(repo)['commit']
+    soubory = soubory if soubory is not None else Soubory(konf.koreny)
 
-    async def proved(operace: str, parametry: dict, fn: Callable[[], object]):
+    async def proved(operace: str, parametry: dict, fn: Callable[[], object], pravo: str = 'cist'):
         klient = KLIENT.get()
         jmeno = klient.jmeno if klient else '?'
-        if klient is None or 'cist' not in klient.prava:
-            audit.zapis(jmeno, operace, parametry, 'odmitnuto', 'chybí právo cist')
-            raise ToolError('chybí právo cist')
+        if klient is None or pravo not in klient.prava:
+            audit.zapis(jmeno, operace, parametry, 'odmitnuto', f'chybí právo {pravo}')
+            raise ToolError(f'chybí právo {pravo}')
         try:
             # backend volá příkazy PBS (až 30 s), ve vlákně, ať server odpovídá dál
             vysledek = await anyio.to_thread.run_sync(fn)
@@ -128,6 +131,30 @@ def vytvor_aplikaci(backend: Backend, konf: Konfigurace, audit: Audit, repo: Pat
     async def fronta(jmeno: str) -> dict:
         """Limity a počty úloh ve frontě gpu, zcu nebo oven."""
         return await proved('fronta', {'jmeno': jmeno}, lambda: backend.fronta(jmeno))
+
+    @mcp.tool()
+    async def adresar(cesta: str, od: int = 0, pocet: int = 200) -> dict:
+        """Výpis adresáře ve schváleném kořeni (právo soubory): položky seřazené podle jména (jméno, typ
+        soubor/adresar/odkaz/jine, velikost, čas změny), od `od`, nejvýš `pocet` (1–1000), `celkem` celkový
+        počet. Jména, která vypadají jako tajemství (klíče, tokeny…), se nevracejí."""
+        return await proved('adresar', {'cesta': cesta, 'od': od, 'pocet': pocet},
+                            lambda: soubory.adresar(cesta, od, pocet), 'soubory')
+
+    @mcp.tool()
+    async def soubor(cesta: str, od: int | None = None, delka: int = 65536) -> dict:
+        """Kus běžného souboru ve schváleném kořeni (právo soubory): bez `od` posledních `delka` bajtů
+        (nejvýš 262144), s `od` od daného bajtu. Binární soubor (PDF, obrázek, archiv, nulový bajt) vrátí
+        jen velikost (binarni=true)."""
+        return await proved('soubor', {'cesta': cesta, 'od': od, 'delka': delka},
+                            lambda: soubory.soubor(cesta, od, delka), 'soubory')
+
+    @mcp.tool()
+    async def postup(vstup: str, vystup: str, maska: str = '*.pdf') -> dict:
+        """Postup archivatoria (právo soubory): kolik souborů z `vstup` podle masky (*.pdf pro OCR,
+        *.md pro metadata) už má ve `vystup` svůj .md, a příklady těch bez něj. Archivatorium píše .md
+        průběžně, existující .md tedy znamená rozpracováno nebo hotovo. Nejvýš 240 s, pak neuplne=true."""
+        return await proved('postup', {'vstup': vstup, 'vystup': vystup, 'maska': maska},
+                            lambda: soubory.postup(vstup, vystup, maska), 'soubory')
 
     app = mcp.streamable_http_app(stateless_http=True, json_response=True)
     return Overeni(app, konf, audit)

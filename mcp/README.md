@@ -1,4 +1,4 @@
-# Řídicí server MCP pro MetaCentrum (fáze 1: jen čtení)
+# Řídicí server MCP pro MetaCentrum (fáze 1 a 1b: jen čtení)
 
 Server běží jako úloha ve frontě `oven` pod tvým účtem, takže má lístek Kerberos
 z PBS. Agent (Claude na sulis143) se k němu dostane přes sulis163 a vidí jen
@@ -13,8 +13,18 @@ také ukáže, server nevrací):
 | `vystup(cislo, druh, od, delka)` | standardní nebo chybový výstup tvé úlohy ze souboru v `Output_Path`/`Error_Path` (konec nebo stránka, nejvýš 256 KiB; u úloh s `qsub -k oed`, jako jsou naše skripty, i za běhu, jinak až po skončení) |
 | `uzly(karty)` | souhrn uzlů s GPU podle typu karty (l40, h100nvl, …), kolik karet je volných |
 | `fronta(jmeno)` | limity a počty úloh ve frontě `gpu`, `zcu` nebo `oven` |
+| `adresar(cesta, od, pocet)` | výpis adresáře ve schváleném kořeni: jméno, typ, velikost, čas změny, po stránkách (nejvýš 1000) |
+| `soubor(cesta, od, delka)` | kus souboru ve schváleném kořeni (nejvýš 256 KiB); PDF, obrázky, archivy a binární soubory jen velikost |
+| `postup(vstup, vystup, maska)` | kolik souborů ze vstupu (`*.pdf`, `*.md`) má ve výstupu svůj `.md` od archivatoria |
 
-Nic nespouští ani neruší (to přijde ve fázi 2, jen ze schválených šablon).
+Poslední tři (fáze 1b, 18. 12. 2026) potřebují právo `soubory` a čtou jen uvnitř
+kořenů z `[soubory] koreny` v `konfigurace.toml` (teď
+`/storage/plzen4-ntis/projects/NATOArchives`). Celý domov kořenem být nesmí
+(klíče, audit). Cesta se vyřeší i se symbolickými odkazy a musí zůstat
+v kořeni. Jména, která vypadají jako tajemství (`*klic*`, `*key*`, `*token*`,
+`.ssh`, `krb5cc*`, `*.keytab`…), server nečte ani nevypisuje.
+
+Nic nespouští, neruší ani nezapisuje (spouštění přijde ve fázi 2, jen ze schválených šablon).
 Žádné přihlašovací údaje k MetaCentru neopouštějí MetaCentrum. Návrh je v
 soukromém repu (`docs/superpowers/specs/2026-12-02-metacentrum-mcp-design.md`).
 
