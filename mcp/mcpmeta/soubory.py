@@ -131,7 +131,8 @@ class Soubory:
                 'text': data.decode('utf-8', 'replace')}
 
     def postup(self, vstup: str, vystup: str, maska: str = '*.pdf', limit_s: float = LIMIT_POSTUPU_S) -> dict:
-        """Kolik souborů z `vstup` (podle masky) má ve `vystup` svůj .md (jak ho pojmenuje archivatorium)."""
+        """Kolik souborů z `vstup` (podle masky) má ve `vystup` svůj .md (jak ho pojmenuje archivatorium);
+        adresáře, které nejde přečíst, hlásí v `nepristupnych`."""
         m = _MASKA.fullmatch(maska) if isinstance(maska, str) else None
         if m is None:
             raise Chyba('maska musí být tvaru *.přípona (např. *.pdf nebo *.md)')
@@ -155,8 +156,14 @@ class Soubory:
 
         vstupu = hotovo = 0
         priklady: list[str] = []
+        nepristupne: list[str] = []
         neuplne = False
-        for koren, adresare, soubory in os.walk(zdroj):
+
+        def chyba_cteni(e: OSError) -> None:
+            # adresář bez práva čtení se nesmí ztratit potichu
+            nepristupne.append(os.path.relpath(e.filename, zdroj) if e.filename else '?')
+
+        for koren, adresare, soubory in os.walk(zdroj, onerror=chyba_cteni):
             adresare[:] = sorted(a for a in adresare if not tajne_jmeno(a))
             for jmeno in sorted(soubory):
                 if time.monotonic() >= konec:
@@ -173,5 +180,6 @@ class Soubory:
             if neuplne:
                 break
         return {'vstup': zdroj, 'vystup': cil, 'maska': maska, 'vstupu': vstupu, 's_vystupem': hotovo,
-                'bez_vystupu': vstupu - hotovo, 'priklady_bez_vystupu': priklady, 'neuplne': neuplne,
+                'bez_vystupu': vstupu - hotovo, 'priklady_bez_vystupu': priklady,
+                'nepristupnych': len(nepristupne), 'priklady_nepristupnych': nepristupne[:PRIKLADU], 'neuplne': neuplne,
                 'cas_s': round(time.monotonic() - t0, 1)}

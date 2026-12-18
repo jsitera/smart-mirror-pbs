@@ -152,7 +152,8 @@ def vytvor_aplikaci(backend: Backend, konf: Konfigurace, audit: Audit, repo: Pat
     async def postup(vstup: str, vystup: str, maska: str = '*.pdf') -> dict:
         """Postup archivatoria (právo soubory): kolik souborů z `vstup` podle masky (*.pdf pro OCR,
         *.md pro metadata) už má ve `vystup` svůj .md, a příklady těch bez něj. Archivatorium píše .md
-        průběžně, existující .md tedy znamená rozpracováno nebo hotovo. Nejvýš 240 s, pak neuplne=true."""
+        průběžně, existující .md tedy znamená rozpracováno nebo hotovo. Adresáře bez práva čtení
+        hlásí `nepristupnych`. Nejvýš 240 s, pak neuplne=true."""
         return await proved('postup', {'vstup': vstup, 'vystup': vystup, 'maska': maska},
                             lambda: soubory.postup(vstup, vystup, maska), 'soubory')
 
