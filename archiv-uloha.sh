@@ -82,7 +82,9 @@ priprava() {
     if [ ! -x "$ARCHIV_DIR/poppler/bin/pdftoppm" ]; then
         module add mambaforge
         rm -rf "$ARCHIV_DIR/poppler"
-        mamba create -y -q -p "$ARCHIV_DIR/poppler" -c conda-forge poppler
+        # vlastní mezipaměť balíčků: ta v domově uzlu může být poškozená nebo sdílená (úloha 26616516)
+        export CONDA_PKGS_DIRS=${SCRATCHDIR:-$ARCHIV_DIR}/conda-pkgs
+        mamba create -y -q -p "$ARCHIV_DIR/poppler" --override-channels -c conda-forge poppler
     fi
     export PATH="$ARCHIV_DIR/poppler/bin:$PATH"
     echo "OVERENI pdftoppm $(pdftoppm -v 2>&1 | head -1)"

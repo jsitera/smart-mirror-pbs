@@ -60,7 +60,8 @@ def staged_pdf(zaznam: str) -> str:
 
 def _zapis(cesta: Path, text: str) -> None:
     cesta.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cesta.with_name(f'.{cesta.name}.{os.getpid()}.tmp')
+    # pid i vlákno: stav píše hlášení z vlákna i hlavní běh zároveň
+    tmp = cesta.with_name(f'.{cesta.name}.{os.getpid()}.{threading.get_ident()}.tmp')
     tmp.write_text(text)
     os.replace(tmp, cesta)
 
