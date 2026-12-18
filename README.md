@@ -171,6 +171,7 @@ do `$D/hf` a další je vezmou odtud.
 ```bash
 /storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh                     # velké karty (H100, H100 NVL, RTX PRO 6000)
 /storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --zcu --karty l40   # L40 a L40S, fronta zcu (přednost na nich)
+/storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --zcu --karty l40 --uzel alfrid6.meta.zcu.cz   # jen L40S (alfrid6–9; L40 jsou alfrid1–4)
 /storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --pocet 3           # tři úlohy, každá jedna karta
 /storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --walltime 8:00:00  # výchozí 4:00:00
 /storage/plzen1/home/$USER/smart-mirror-pbs/llm-odeslat.sh --zcu --nanecisto   # jen vypíše qsub
