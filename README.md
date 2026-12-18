@@ -318,6 +318,7 @@ cd /storage/plzen1/home/$USER/smart-mirror-pbs
 ./llm-odeslat.sh --pocet 4                                    # karty (velké), pracovníci pro proxy
 ./archiv-odeslat.sh --klient Oxford_2026-09 --pocet 1         # 1 klient (8 CPU) na ~4 karty H100
 ./archiv-odeslat.sh --klient Oxford_2026-09 --soubeh 28        # souběh podle karet: 2× L40S (strop 14 na kartu)
+./archiv-odeslat.sh --klient Oxford_2026-09 --soubeh 28 --zcu  # ve frontě zcu (alfrid, fairshare ZČU zvlášť)
 ./archiv-odeslat.sh --klient Oxford_2026-09 --walltime 2:00:00 --nanecisto   # jen vypíše qsub
 ```
 

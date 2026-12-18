@@ -4,15 +4,16 @@
 # přes https://smart-mirror.iotlab.zcu.cz/v1 (GPU dávají úlohy llm-odeslat.sh).
 # Veřejná kopie: https://github.com/jsitera/smart-mirror-pbs (zdroj deploy/pbs/ v soukromém repu).
 #
-#   archiv-odeslat.sh --priprava [--nanecisto]
-#   archiv-odeslat.sh --rozdel DATASET [--nanecisto]
-#   archiv-odeslat.sh --klient DATASET [--pocet N] [--soubeh N] [--walltime H:MM:SS] [--nanecisto]
+#   archiv-odeslat.sh --priprava [--zcu] [--nanecisto]
+#   archiv-odeslat.sh --rozdel DATASET [--zcu] [--nanecisto]
+#   archiv-odeslat.sh --klient DATASET [--pocet N] [--soubeh N] [--walltime H:MM:SS] [--zcu] [--nanecisto]
 #
 #   --priprava    prostředí v ARCHIV_DIR (kód, Python 3.12, závislosti ze zámku, tokenizer, poppler)
 #   --rozdel      výpis a části datasetu v zpracovani/DATASET/casti (existující nepřepíše)
 #   --klient      N stejných klientů (výchozí 1), walltime výchozí 24:00:00
 #   --soubeh N    dotazů rozpracovaných jedním klientem (výchozí 64, 2 procesy po N/2);
 #                 nastav zhruba na součet stropů karet v proxy (L40/L40S 14, H100 a RTX PRO 6000 32)
+#   --zcu         fronta zcu (uzly alfrid, fairshare ZČU zvlášť od zbytku MetaCentra)
 #   --nanecisto   vypíše příkazy qsub, nic neodešle
 #
 # ARCHIV_DIR (výchozí /storage/plzen1/home/$USER/archivatorium, 0700, s llm_api_key) a
@@ -25,10 +26,11 @@ DATASET=
 POCET=1
 SOUBEH=
 WALLTIME=
+ZCU=
 NANECISTO=
 
 napoveda() {
-    sed -n '7,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '7,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     echo "archiv-odeslat.sh: $1" >&2
     exit 2
 }
@@ -48,6 +50,7 @@ while [ $# -gt 0 ]; do
         --pocet) [ $# -ge 2 ] || napoveda "chybí hodnota --pocet"; POCET=$2; shift ;;
         --soubeh) [ $# -ge 2 ] || napoveda "chybí hodnota --soubeh"; SOUBEH=$2; shift ;;
         --walltime) [ $# -ge 2 ] || napoveda "chybí hodnota --walltime"; WALLTIME=$2; shift ;;
+        --zcu) ZCU=1 ;;
         --nanecisto) NANECISTO=1 ;;
         *) napoveda "neznámá volba $1" ;;
     esac
@@ -82,7 +85,9 @@ PROMENNE="ARCHIV_REPO=$REPO,ARCHIV_KROK=$KROK,ARCHIV_WALLTIME_S=$SEKUND"
 [ -n "${ARCHIV_DIR:-}" ] && PROMENNE+=",ARCHIV_DIR=$ARCHIV_DIR"
 [ -n "${ARCHIV_PROJEKT:-}" ] && PROMENNE+=",ARCHIV_PROJEKT=$ARCHIV_PROJEKT"
 
-PRIKAZ=(qsub -N "archiv-$KROK" -v "$PROMENNE" -l "select=$SELECT" -l "walltime=$WALLTIME" "$REPO/archiv-uloha.sh")
+PRIKAZ=(qsub)
+[ -n "$ZCU" ] && PRIKAZ+=(-q zcu)
+PRIKAZ+=(-N "archiv-$KROK" -v "$PROMENNE" -l "select=$SELECT" -l "walltime=$WALLTIME" "$REPO/archiv-uloha.sh")
 for _ in $(seq "$POCET"); do
     if [ -n "$NANECISTO" ]; then
         echo "${PRIKAZ[*]}"
