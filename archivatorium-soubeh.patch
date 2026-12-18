@@ -1,0 +1,82 @@
+From ddcde2904e1274be426302eca3bfea2971aa32a8 Mon Sep 17 00:00:00 2001
+From: smart-mirror <smart-mirror@localhost>
+Date: Fri, 18 Dec 2026 11:27:01 +0000
+Subject: [PATCH] =?UTF-8?q?M=C3=ADstn=C3=AD:=20--concurrency=20a=C5=BE=206?=
+ =?UTF-8?q?4=20pro=20vlastn=C3=AD=20endpoint=20(e-INFRA=20m=C3=A1=20limit?=
+ =?UTF-8?q?=204)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ archivatorium/cli.py                           | 4 ++--
+ tests/integration/test_metadata_concurrency.py | 4 ++--
+ tests/integration/test_ocr_concurrency.py      | 4 ++--
+ 3 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/archivatorium/cli.py b/archivatorium/cli.py
+index 6ca1dae..6d1da24 100644
+--- a/archivatorium/cli.py
++++ b/archivatorium/cli.py
+@@ -381,7 +381,7 @@ def clean(  # noqa: PLR0913
+ @click.option("--dry-run", is_flag=True, help="If set, logs metadata without writing files.")
+ @click.option(
+     "--concurrency",
+-    type=click.IntRange(min=1, max=4),
++    type=click.IntRange(min=1, max=64),
+     default=1,
+     show_default=True,
+     help="Maximum Markdown metadata jobs processed in parallel.",
+@@ -717,7 +717,7 @@ def interlink(
+ @click.option("--dpi", type=int, default=300, show_default=True, help="DPI for page rendering.")
+ @click.option(
+     "--concurrency",
+-    type=click.IntRange(min=1, max=4),
++    type=click.IntRange(min=1, max=64),
+     default=1,
+     show_default=True,
+     help="Maximum PDF OCR jobs processed in parallel.",
+diff --git a/tests/integration/test_metadata_concurrency.py b/tests/integration/test_metadata_concurrency.py
+index 34a841b..9aa55fc 100644
+--- a/tests/integration/test_metadata_concurrency.py
++++ b/tests/integration/test_metadata_concurrency.py
+@@ -81,12 +81,12 @@ def test_metadata_processes_independent_documents_in_parallel(tmp_path: Path) ->
+     assert ingested == {tmp_path / "output" / "one.md", tmp_path / "output" / "two.md"}
+ 
+ 
+-@pytest.mark.parametrize("value", ["0", "5"])
++@pytest.mark.parametrize("value", ["0", "65"])
+ def test_metadata_rejects_concurrency_outside_account_limit(tmp_path: Path, value: str) -> None:
+     result = CliRunner().invoke(cli, _metadata_args(tmp_path) + ["--concurrency", value])
+ 
+     assert result.exit_code == 2
+-    assert "1<=x<=4" in result.output
++    assert "1<=x<=64" in result.output
+ 
+ 
+ def test_metadata_help_documents_concurrency_option() -> None:
+diff --git a/tests/integration/test_ocr_concurrency.py b/tests/integration/test_ocr_concurrency.py
+index 9b10428..64a914d 100644
+--- a/tests/integration/test_ocr_concurrency.py
++++ b/tests/integration/test_ocr_concurrency.py
+@@ -52,7 +52,7 @@ def test_ocr_processes_independent_pdfs_in_parallel(tmp_path: Path) -> None:
+     assert "overall_attempted_pages=2" in result.output
+ 
+ 
+-@pytest.mark.parametrize("value", ["0", "5"])
++@pytest.mark.parametrize("value", ["0", "65"])
+ def test_ocr_rejects_concurrency_outside_account_limit(tmp_path: Path, value: str) -> None:
+     input_dir = tmp_path / "input"
+     input_dir.mkdir()
+@@ -63,7 +63,7 @@ def test_ocr_rejects_concurrency_outside_account_limit(tmp_path: Path, value: st
+     )
+ 
+     assert result.exit_code == 2
+-    assert "1<=x<=4" in result.output
++    assert "1<=x<=64" in result.output
+ 
+ 
+ def test_ocr_help_documents_concurrency_option() -> None:
+-- 
+2.39.5
+

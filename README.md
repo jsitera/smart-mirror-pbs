@@ -284,3 +284,52 @@ obnova lístku Kerberos se dopíše asi po 24 h. Vzorky výstupů PBS pro testy 
 ## Licence
 
 [Apache 2.0](LICENSE)
+
+## Archivatorium po částech
+
+Dávkové OCR a metadata archivních skenů ([archivatorium](https://github.com/honzas83/archivatorium))
+nad daty na `/storage/plzen4-ntis/projects/NATOArchives`. Klienti běží jako úlohy PBS u dat
+a volají model přes https://smart-mirror.iotlab.zcu.cz/v1; karty dávají pracovníci výše
+(`llm-odeslat.sh`). Dataset se dělí na části (nejvýš 2 GiB nebo 3 000 PDF), klienti si je
+zabírají, každou udělají celou (OCR do `DATASET_ocr`, pak metadata do `DATASET_metadata`)
+a berou další. Přerušená část se převezme a pokračuje od poslední hotové stránky.
+
+Skripty: `archiv-odeslat.sh` (odesílá úlohy), `archiv-uloha.sh` (úloha), `archiv.py` (řízení
+částí, jen standardní knihovna), `archivatorium-soubeh.patch` (místní `--concurrency` až 64).
+
+### Jednou předem (na frontendu)
+
+```bash
+mkdir -p /storage/plzen1/home/$USER/archivatorium && chmod 700 /storage/plzen1/home/$USER/archivatorium
+# klíč API pro /v1 (od správce sulis163) do souboru llm_api_key, práva 0600
+/storage/plzen1/home/$USER/smart-mirror-pbs/archiv-odeslat.sh --priprava
+```
+
+Příprava (asi 15 min, bez GPU) stáhne kód archivatoria, Python 3.12 a závislosti přesně podle
+`uv.lock`, tokenizer Qwen3.8 (ověřený sha256) a případně poppler. V jejím výstupu jsou řádky
+`OVERENI …`; všechny mají být bez `CHYBA`/`CHYBI` a `OVERENI v1 200`. Opakovat ji jde kdykoli.
+
+### Rozdělení a spuštění
+
+```bash
+cd /storage/plzen1/home/$USER/smart-mirror-pbs
+./archiv-odeslat.sh --rozdel Oxford_2026-09                 # části v …/zpracovani/Oxford_2026-09/casti
+./llm-odeslat.sh --pocet 4                                    # karty (velké), pracovníci pro proxy
+./archiv-odeslat.sh --klient Oxford_2026-09 --pocet 1         # 1 klient (8 CPU) na ~4 karty H100
+./archiv-odeslat.sh --klient Oxford_2026-09 --walltime 2:00:00 --nanecisto   # jen vypíše qsub
+```
+
+Klient s 8 CPU stačí asi na 4 karty H100 nebo 6 RTX PRO 6000 (vykreslování stránek je na CPU).
+Klientů i pracovníků jde přidat nebo ubrat kdykoli; klient 30 min před koncem walltime nebere
+další krok a 10 min před koncem rozpracovanou část uvolní.
+
+### Stav
+
+```bash
+python3 archiv.py stav --projekt /storage/plzen4-ntis/projects/NATOArchives --dataset Oxford_2026-09
+```
+
+V `…/zpracovani/DATASET/`: `casti/cast-NNNN.txt` (seznam PDF), značky `.ocr-hotovo`,
+`.metadata-hotovo`, `.pokusy`, `.chyba` (po 3 neúspěšných pokusech), zabrání `.zabrano/`
+(převezme se po 15 min bez hlášení), `stav/<úloha>.json` (každou minutu) a `logy/`.
+Chybnou část pustíš znovu smazáním `cast-NNNN.chyba` a `cast-NNNN.pokusy`.

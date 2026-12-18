@@ -1,0 +1,82 @@
+#!/bin/bash
+# Odešle úlohy archivatoria (archiv-uloha.sh) do PBS MetaCentra: přípravu prostředí,
+# rozdělení datasetu na části a klienty, kteří části zpracují (OCR, pak metadata)
+# přes https://smart-mirror.iotlab.zcu.cz/v1 (GPU dávají úlohy llm-odeslat.sh).
+# Veřejná kopie: https://github.com/jsitera/smart-mirror-pbs (zdroj deploy/pbs/ v soukromém repu).
+#
+#   archiv-odeslat.sh --priprava [--nanecisto]
+#   archiv-odeslat.sh --rozdel DATASET [--nanecisto]
+#   archiv-odeslat.sh --klient DATASET [--pocet N] [--walltime H:MM:SS] [--nanecisto]
+#
+#   --priprava    prostředí v ARCHIV_DIR (kód, Python 3.12, závislosti ze zámku, tokenizer, poppler)
+#   --rozdel      výpis a části datasetu v zpracovani/DATASET/casti (existující nepřepíše)
+#   --klient      N stejných klientů (výchozí 1), walltime výchozí 24:00:00
+#   --nanecisto   vypíše příkazy qsub, nic neodešle
+#
+# ARCHIV_DIR (výchozí /storage/plzen1/home/$USER/archivatorium, 0700, s llm_api_key) a
+# ARCHIV_PROJEKT (výchozí /storage/plzen4-ntis/projects/NATOArchives) jdou změnit proměnnou.
+set -euo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+KROK=
+DATASET=
+POCET=1
+WALLTIME=
+NANECISTO=
+
+napoveda() {
+    sed -n '7,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    echo "archiv-odeslat.sh: $1" >&2
+    exit 2
+}
+
+nastav_krok() {
+    [ -z "$KROK" ] || napoveda "jen jedna z voleb --priprava, --rozdel, --klient"
+    KROK=$1
+}
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --priprava) nastav_krok priprava ;;
+        --rozdel|--klient)
+            nastav_krok "${1#--}"
+            [ $# -ge 2 ] || napoveda "chybí jméno datasetu u $1"
+            DATASET=$2; shift ;;
+        --pocet) [ $# -ge 2 ] || napoveda "chybí hodnota --pocet"; POCET=$2; shift ;;
+        --walltime) [ $# -ge 2 ] || napoveda "chybí hodnota --walltime"; WALLTIME=$2; shift ;;
+        --nanecisto) NANECISTO=1 ;;
+        *) napoveda "neznámá volba $1" ;;
+    esac
+    shift
+done
+
+[ -n "$KROK" ] || napoveda "chybí --priprava, --rozdel nebo --klient"
+if [ -n "$DATASET" ]; then
+    [[ $DATASET =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || napoveda "dataset je jméno adresáře v projektu (bez /)"
+fi
+[[ $POCET =~ ^[1-9][0-9]*$ ]] || napoveda "--pocet musí být kladné číslo"
+[ "$KROK" = klient ] || [ "$POCET" = 1 ] || napoveda "--pocet jen s --klient"
+
+case $KROK in
+    priprava) SELECT=1:ncpus=2:mem=8gb:scratch_local=20gb; VYCHOZI=2:00:00 ;;
+    rozdel) SELECT=1:ncpus=1:mem=4gb:scratch_local=1gb; VYCHOZI=1:00:00 ;;
+    # klient: vykreslování stránek ~4 CPU-s na stránku, 2 procesy po souběhu 32 (~4 karty H100)
+    klient) SELECT=1:ncpus=8:mem=24gb:scratch_local=10gb; VYCHOZI=24:00:00 ;;
+esac
+WALLTIME=${WALLTIME:-$VYCHOZI}
+[[ $WALLTIME =~ ^([0-9]+):([0-5][0-9]):([0-5][0-9])$ ]] || napoveda "walltime musí být H:MM:SS"
+SEKUND=$(( 10#${BASH_REMATCH[1]} * 3600 + 10#${BASH_REMATCH[2]} * 60 + 10#${BASH_REMATCH[3]} ))
+
+PROMENNE="ARCHIV_REPO=$REPO,ARCHIV_KROK=$KROK,ARCHIV_WALLTIME_S=$SEKUND"
+[ -n "$DATASET" ] && PROMENNE+=",ARCHIV_DATASET=$DATASET"
+[ -n "${ARCHIV_DIR:-}" ] && PROMENNE+=",ARCHIV_DIR=$ARCHIV_DIR"
+[ -n "${ARCHIV_PROJEKT:-}" ] && PROMENNE+=",ARCHIV_PROJEKT=$ARCHIV_PROJEKT"
+
+PRIKAZ=(qsub -N "archiv-$KROK" -v "$PROMENNE" -l "select=$SELECT" -l "walltime=$WALLTIME" "$REPO/archiv-uloha.sh")
+for _ in $(seq "$POCET"); do
+    if [ -n "$NANECISTO" ]; then
+        echo "${PRIKAZ[*]}"
+    else
+        "${PRIKAZ[@]}"
+    fi
+done
