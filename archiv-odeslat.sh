@@ -6,11 +6,13 @@
 #
 #   archiv-odeslat.sh --priprava [--nanecisto]
 #   archiv-odeslat.sh --rozdel DATASET [--nanecisto]
-#   archiv-odeslat.sh --klient DATASET [--pocet N] [--walltime H:MM:SS] [--nanecisto]
+#   archiv-odeslat.sh --klient DATASET [--pocet N] [--soubeh N] [--walltime H:MM:SS] [--nanecisto]
 #
 #   --priprava    prostředí v ARCHIV_DIR (kód, Python 3.12, závislosti ze zámku, tokenizer, poppler)
 #   --rozdel      výpis a části datasetu v zpracovani/DATASET/casti (existující nepřepíše)
 #   --klient      N stejných klientů (výchozí 1), walltime výchozí 24:00:00
+#   --soubeh N    dotazů rozpracovaných jedním klientem (výchozí 64, 2 procesy po N/2);
+#                 nastav zhruba na součet stropů karet v proxy (L40/L40S 14, H100 a RTX PRO 6000 32)
 #   --nanecisto   vypíše příkazy qsub, nic neodešle
 #
 # ARCHIV_DIR (výchozí /storage/plzen1/home/$USER/archivatorium, 0700, s llm_api_key) a
@@ -21,11 +23,12 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 KROK=
 DATASET=
 POCET=1
+SOUBEH=
 WALLTIME=
 NANECISTO=
 
 napoveda() {
-    sed -n '7,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '7,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     echo "archiv-odeslat.sh: $1" >&2
     exit 2
 }
@@ -43,6 +46,7 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || napoveda "chybí jméno datasetu u $1"
             DATASET=$2; shift ;;
         --pocet) [ $# -ge 2 ] || napoveda "chybí hodnota --pocet"; POCET=$2; shift ;;
+        --soubeh) [ $# -ge 2 ] || napoveda "chybí hodnota --soubeh"; SOUBEH=$2; shift ;;
         --walltime) [ $# -ge 2 ] || napoveda "chybí hodnota --walltime"; WALLTIME=$2; shift ;;
         --nanecisto) NANECISTO=1 ;;
         *) napoveda "neznámá volba $1" ;;
@@ -56,6 +60,11 @@ if [ -n "$DATASET" ]; then
 fi
 [[ $POCET =~ ^[1-9][0-9]*$ ]] || napoveda "--pocet musí být kladné číslo"
 [ "$KROK" = klient ] || [ "$POCET" = 1 ] || napoveda "--pocet jen s --klient"
+if [ -n "$SOUBEH" ]; then
+    [ "$KROK" = klient ] || napoveda "--soubeh jen s --klient"
+    [[ $SOUBEH =~ ^[1-9][0-9]{0,2}$ ]] && [ "$SOUBEH" -ge 2 ] && [ "$SOUBEH" -le 128 ] \
+        || napoveda "--soubeh je číslo 2 až 128"
+fi
 
 case $KROK in
     priprava) SELECT=1:ncpus=2:mem=8gb:scratch_local=20gb; VYCHOZI=2:00:00 ;;
@@ -69,6 +78,7 @@ SEKUND=$(( 10#${BASH_REMATCH[1]} * 3600 + 10#${BASH_REMATCH[2]} * 60 + 10#${BASH
 
 PROMENNE="ARCHIV_REPO=$REPO,ARCHIV_KROK=$KROK,ARCHIV_WALLTIME_S=$SEKUND"
 [ -n "$DATASET" ] && PROMENNE+=",ARCHIV_DATASET=$DATASET"
+[ -n "$SOUBEH" ] && PROMENNE+=",ARCHIV_SOUBEH=$SOUBEH"
 [ -n "${ARCHIV_DIR:-}" ] && PROMENNE+=",ARCHIV_DIR=$ARCHIV_DIR"
 [ -n "${ARCHIV_PROJEKT:-}" ] && PROMENNE+=",ARCHIV_PROJEKT=$ARCHIV_PROJEKT"
 

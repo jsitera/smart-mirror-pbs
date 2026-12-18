@@ -65,24 +65,26 @@ priprava() {
         "$ARCHIV_DIR/uv-venv/bin/pip" install -q "uv==$UV_VERZE"
     fi
     local uv=$ARCHIV_DIR/uv-venv/bin/uv
-    "$uv" python install 3.12
+    "$uv" python install --no-bin 3.12
     (cd "$kod" && "$uv" sync --frozen --extra model-tokenizer --python 3.12)
     "$PY" -c 'import sys, tokenizers; print("OVERENI python", sys.version.split()[0], "tokenizers", tokenizers.__version__)'
 
     local tok=$ARCHIV_DIR/qwen3.8-27b-tokenizer.json
-    if ! echo "$TOKENIZER_SHA256  $tok" | sha256sum -c --quiet 2>/dev/null; then
+    if ! { [ -f "$tok" ] && echo "$TOKENIZER_SHA256  $tok" | sha256sum -c --quiet; }; then
         curl -fsSL -o "$tok.novy" "$TOKENIZER_URL"
         echo "$TOKENIZER_SHA256  $tok.novy" | sha256sum -c --quiet
         mv "$tok.novy" "$tok"
     fi
     echo "OVERENI tokenizer OK"
 
-    if ! command -v pdftoppm > /dev/null; then
-        # pdf2image potřebuje pdftoppm a pdfinfo (poppler); na uzlech nemusí být
+    # pdf2image potřebuje pdftoppm a pdfinfo (poppler): vlastní kopie v ARCHIV_DIR, protože
+    # klient může skončit na uzlu, který je nemá (příprava 18. 12. běžela na elmo2-1, kde byl)
+    if [ ! -x "$ARCHIV_DIR/poppler/bin/pdftoppm" ]; then
         module add mambaforge
+        rm -rf "$ARCHIV_DIR/poppler"
         mamba create -y -q -p "$ARCHIV_DIR/poppler" -c conda-forge poppler
-        export PATH="$ARCHIV_DIR/poppler/bin:$PATH"
     fi
+    export PATH="$ARCHIV_DIR/poppler/bin:$PATH"
     echo "OVERENI pdftoppm $(pdftoppm -v 2>&1 | head -1)"
     "$PY" "$kod/archivatorium.py" --help > /dev/null && echo "OVERENI archivatorium OK"
     if [ -f "$ARCHIV_DIR/llm_api_key" ]; then
@@ -105,7 +107,7 @@ klient() {
     fi
     overeni_v1
     "$PY" "$ARCHIV_REPO/archiv.py" klient --projekt "$PROJEKT" --dataset "$ARCHIV_DATASET" \
-        --archiv-dir "$ARCHIV_DIR" --konec "$KONEC" --url "$URL"
+        --archiv-dir "$ARCHIV_DIR" --konec "$KONEC" --url "$URL" --soubeh-celkem "${ARCHIV_SOUBEH:-64}"
     "$PY" "$ARCHIV_REPO/archiv.py" stav --projekt "$PROJEKT" --dataset "$ARCHIV_DATASET"
 }
 

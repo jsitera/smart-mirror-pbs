@@ -2,7 +2,7 @@
 """Řízení archivatoria po částech v úlohách PBS MetaCentra (jen standardní knihovna, Python ≥ 3.9).
 
     archiv.py rozdel --projekt P --dataset D [--max-gib 2] [--max-pdf 3000]
-    archiv.py klient --projekt P --dataset D --archiv-dir A --konec EPOCH [--soubeh 32] [--procesu 2]
+    archiv.py klient --projekt P --dataset D --archiv-dir A --konec EPOCH [--soubeh-celkem 64 | --soubeh 32] [--procesu 2]
     archiv.py stav   --projekt P --dataset D
 
 Vstup P/D, výstupy P/D_ocr a P/D_metadata (zadání autora), pracovní adresář P/zpracovani/D:
@@ -36,6 +36,11 @@ CHYBA_DOKUMENTU = 'Error processing '
 
 class Chyba(Exception):
     pass
+
+
+def soubeh_na_proces(celkem: int, procesu: int) -> int:
+    """Celkový souběh klienta rozdělený mezi procesy (nahoru), nejvýš 64 na proces (limit archivatoria)."""
+    return max(1, min(64, -(-celkem // procesu)))
 
 
 def zaznam_md(rel: str) -> str:
@@ -376,7 +381,8 @@ def main(argv=None) -> int:
             p.add_argument('--archiv-dir', type=Path, required=True)
             p.add_argument('--konec', type=float, required=True, help='konec walltime (epoch)')
             p.add_argument('--url', default=URL)
-            p.add_argument('--soubeh', type=int, default=32)
+            p.add_argument('--soubeh', type=int, default=32, help='souběh na proces archivatoria')
+            p.add_argument('--soubeh-celkem', type=int, help='celkový souběh klienta (dělí se mezi procesy)')
             p.add_argument('--procesu', type=int, default=2)
     a = ap.parse_args(argv)
     if '/' in a.dataset or a.dataset in ('', '.', '..'):
@@ -401,7 +407,8 @@ def main(argv=None) -> int:
                        klic=klic, tokenizer=tokenizer,
                        temata=kod / 'topics' / 'NATO_themes_v2.yaml', stitky=kod / 'topics' / 'USEFUL_TAGS.yaml',
                        konec=a.konec, url=a.url, uloha=os.environ.get('PBS_JOBID', ''), uzel=socket.getfqdn(),
-                       scratch=scratch, soubeh=a.soubeh, procesu=a.procesu)
+                       scratch=scratch, procesu=a.procesu,
+                       soubeh=soubeh_na_proces(a.soubeh_celkem, a.procesu) if a.soubeh_celkem else a.soubeh)
             print('archiv: ' + json.dumps(k.bez(), ensure_ascii=False), flush=True)
         else:
             print(stav_text(stav(a.projekt, a.dataset)))

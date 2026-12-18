@@ -307,7 +307,7 @@ mkdir -p /storage/plzen1/home/$USER/archivatorium && chmod 700 /storage/plzen1/h
 ```
 
 Příprava (asi 15 min, bez GPU) stáhne kód archivatoria, Python 3.12 a závislosti přesně podle
-`uv.lock`, tokenizer Qwen3.8 (ověřený sha256) a případně poppler. V jejím výstupu jsou řádky
+`uv.lock`, tokenizer Qwen3.8 (ověřený sha256) a poppler (vlastní kopie, uzly ho nemusí mít). V jejím výstupu jsou řádky
 `OVERENI …`; všechny mají být bez `CHYBA`/`CHYBI` a `OVERENI v1 200`. Opakovat ji jde kdykoli.
 
 ### Rozdělení a spuštění
@@ -317,10 +317,14 @@ cd /storage/plzen1/home/$USER/smart-mirror-pbs
 ./archiv-odeslat.sh --rozdel Oxford_2026-09                 # části v …/zpracovani/Oxford_2026-09/casti
 ./llm-odeslat.sh --pocet 4                                    # karty (velké), pracovníci pro proxy
 ./archiv-odeslat.sh --klient Oxford_2026-09 --pocet 1         # 1 klient (8 CPU) na ~4 karty H100
+./archiv-odeslat.sh --klient Oxford_2026-09 --soubeh 28        # souběh podle karet: 2× L40S (strop 14 na kartu)
 ./archiv-odeslat.sh --klient Oxford_2026-09 --walltime 2:00:00 --nanecisto   # jen vypíše qsub
 ```
 
 Klient s 8 CPU stačí asi na 4 karty H100 nebo 6 RTX PRO 6000 (vykreslování stránek je na CPU).
+`--soubeh` (výchozí 64) je počet dotazů rozpracovaných jedním klientem; nastav ho zhruba na součet
+stropů připojených karet v proxy (L40/L40S 14, H100 a RTX PRO 6000 32), jinak dotazy čekají ve frontě
+proxy a po 300 s se opakují.
 Klientů i pracovníků jde přidat nebo ubrat kdykoli; klient 30 min před koncem walltime nebere
 další krok a 10 min před koncem rozpracovanou část uvolní.
 
