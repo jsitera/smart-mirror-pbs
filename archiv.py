@@ -25,18 +25,32 @@ from pathlib import Path, PurePosixPath
 MAX_BAJTU = 2 * 1024 ** 3
 MAX_PDF = 3000
 CERSTVOST_S = 900        # zabrání bez hlášení déle než 15 min převezme jiná úloha
-REZERVA_S = 600          # archivatorium skončí 10 min před koncem walltime
+REZERVA_S = 900          # archivatorium dostane SIGTERM 15 min před koncem walltime
+CEKANI_NA_UKONCENI_S = 720   # ... a 12 min na dokončení rozpracovaných stránek (částečné .md), pak SIGKILL
 MIN_ZBYVA_S = 1800       # krok se nezačne, když zbývá méně než 30 min
 HLASENI_S = 60
 MAX_POKUSU = 3
 MODEL = 'qwen3.8-27b'
 URL = 'https://smart-mirror.iotlab.zcu.cz/v1/'
 CHYBA_DOKUMENTU = 'Error processing '
-LIMIT_DOTAZU_S = 900     # limit dotazu archivatoria (patch, ARCHIVATORIUM_LLM_TIMEOUT_S): fronta proxy až 600 s
+# Limit dotazu archivatoria (patch, ARCHIVATORIUM_LLM_TIMEOUT_S; OpenAI klient: čekání na každý bajt).
+# Metadata jdou bez streamu: limit pokrývá frontu proxy (PROXY_FRONTA_S 840 s) i celé generování.
+LIMIT_DOTAZU_S = 1500
+# Přetížení proxy (429/503) se nepočítá jako pokus o část: krok se po pauze opakuje, dokud přibývají
+# hotová .md; po MAX_PRETIZENI_BEZ_POKROKU opakováních bez nového .md se započte jako běžný pokus.
+CEKANI_PRI_PRETIZENI_S = 300
+MAX_PRETIZENI_BEZ_POKROKU = 3
+ZNAKY_PRETIZENI = ('(HTTP 429)', '(HTTP 503)')
 
 
 class Chyba(Exception):
     pass
+
+
+def chyby_dokumentu(text: str) -> tuple:
+    """(chyb dokumentů celkem, z toho přetížení proxy) z logu archivatoria."""
+    radky = [r for r in text.splitlines() if CHYBA_DOKUMENTU in r]
+    return len(radky), sum(any(z in r for z in ZNAKY_PRETIZENI) for r in radky)
 
 
 def soubeh_na_proces(celkem: int, procesu: int) -> int:
@@ -112,7 +126,9 @@ class Klient:
     def __init__(self, projekt: Path, dataset: str, prikaz: list, *, klic: Path, tokenizer: Path, temata: Path,
                  stitky: Path, konec: float, url: str = URL, uloha: str = '', uzel: str = '', scratch: Path,
                  soubeh: int = 32, procesu: int = 2, cerstvost_s: float = CERSTVOST_S,
-                 rezerva_s: float = REZERVA_S, min_zbyva_s: float = MIN_ZBYVA_S, hlaseni_s: float = HLASENI_S):
+                 rezerva_s: float = REZERVA_S, min_zbyva_s: float = MIN_ZBYVA_S, hlaseni_s: float = HLASENI_S,
+                 cekani_na_ukonceni_s: float = CEKANI_NA_UKONCENI_S,
+                 cekani_pri_pretizeni_s: float = CEKANI_PRI_PRETIZENI_S):
         self.vstup, self.ocr, self.meta = projekt / dataset, projekt / f'{dataset}_ocr', projekt / f'{dataset}_metadata'
         prac = projekt / 'zpracovani' / dataset
         self.casti, self.logy, self.stav_soubor = prac / 'casti', prac / 'logy', prac / 'stav' / f'{uloha or "mistni"}.json'
@@ -120,6 +136,8 @@ class Klient:
         self.konec, self.url, self.uloha, self.uzel, self.scratch = konec, url, uloha, uzel, Path(scratch)
         self.soubeh, self.procesu = soubeh, procesu
         self.cerstvost_s, self.rezerva_s, self.min_zbyva_s, self.hlaseni_s = cerstvost_s, rezerva_s, min_zbyva_s, hlaseni_s
+        self.cekani_na_ukonceni_s, self.cekani_pri_pretizeni_s = cekani_na_ukonceni_s, cekani_pri_pretizeni_s
+        self.pretizeni = 0
         self.start = time.time()
         self.hotove: list = []
         self.neuspesne: list = []
@@ -184,7 +202,8 @@ class Klient:
             'uloha': self.uloha, 'uzel': self.uzel, 'stav': stav, 'duvod': duvod, 'start': self.start,
             'konec_walltime': self.konec, 'hlaseni': time.time(), 'cast': p['cast'], 'krok': p['krok'],
             'pdf': len(p['rels']), 'hotovo': self._hotovo_vystupu(p['krok'], p['rels']) if p['krok'] else 0,
-            'hotove_casti': self.hotove, 'neuspesne_casti': self.neuspesne}, ensure_ascii=False, indent=1))
+            'hotove_casti': self.hotove, 'neuspesne_casti': self.neuspesne, 'pretizeni': self.pretizeni},
+            ensure_ascii=False, indent=1))
 
     def _hlasic(self, stop: threading.Event) -> None:
         while not stop.wait(self.hlaseni_s):
@@ -226,7 +245,7 @@ class Klient:
                     '--llm-tokenizer-file', str(self.tokenizer)]
 
     def krok(self, krok: str, stem: str, rels: list) -> str:
-        """ok | chyba | cas"""
+        """ok | chyba | cas | pretizeni"""
         lhuta = self.zbyva() - self.rezerva_s
         if lhuta <= 0:
             return 'cas'
@@ -251,9 +270,11 @@ class Klient:
             for p, _, _ in procesy:
                 if p.poll() is None:
                     os.killpg(p.pid, signal.SIGTERM)
+            # archivatorium (patch) dokončí rozpracované stránky a zapíše částečná .md
+            do = time.monotonic() + self.cekani_na_ukonceni_s
             for p, _, _ in procesy:
                 try:
-                    p.wait(timeout=30)
+                    p.wait(timeout=max(0.0, do - time.monotonic()))
                 except subprocess.TimeoutExpired:
                     os.killpg(p.pid, signal.SIGKILL)
                     p.wait()
@@ -262,9 +283,15 @@ class Klient:
         if vyprselo:
             return 'cas'
         kody = [p.returncode for p, _, _ in procesy]
-        chyb = sum(log.read_text(errors='replace').count(CHYBA_DOKUMENTU) for _, _, log in procesy)
+        chyb = pretizeni = 0
+        for _, _, log in procesy:
+            c, pr = chyby_dokumentu(log.read_text(errors='replace'))
+            chyb, pretizeni = chyb + c, pretizeni + pr
         chybi = len(rels) - self._hotovo_vystupu(krok, rels)
-        print(f'archiv: {stem} {krok}: kódy {kody}, chyb dokumentů {chyb}, chybí výstupů {chybi}', flush=True)
+        print(f'archiv: {stem} {krok}: kódy {kody}, chyb dokumentů {chyb} (přetížení {pretizeni}), '
+              f'chybí výstupů {chybi}', flush=True)
+        if chyb and chyb == pretizeni:
+            return 'pretizeni'
         return 'ok' if all(k == 0 for k in kody) and not chyb and not chybi else 'chyba'
 
     def _zpracuj(self, txt: Path, zabor: Path) -> str:
@@ -279,7 +306,23 @@ class Klient:
                 self.prace = {'cast': stem, 'krok': krok, 'rels': rels, 'zabor': zabor}
             self._hlas()
             t0 = time.time()
-            vysledek = self.krok(krok, stem, rels)
+            bez_pokroku = 0
+            while True:
+                pred = self._hotovo_vystupu(krok, rels)
+                vysledek = self.krok(krok, stem, rels)
+                if vysledek != 'pretizeni':
+                    break
+                bez_pokroku = 0 if self._hotovo_vystupu(krok, rels) > pred else bez_pokroku + 1
+                if bez_pokroku >= MAX_PRETIZENI_BEZ_POKROKU:
+                    vysledek = 'chyba'
+                    break
+                self.pretizeni += 1
+                print(f'archiv: {stem} {krok}: přetížení proxy, znovu za {self.cekani_pri_pretizeni_s:.0f} s '
+                      f'({self.pretizeni}×, bez pokroku {bez_pokroku}×)', flush=True)
+                self._hlas()
+                time.sleep(self.cekani_pri_pretizeni_s)
+                if self.zbyva() < self.min_zbyva_s:
+                    return 'cas'
             if vysledek == 'cas':
                 return 'cas'
             if vysledek == 'chyba':
@@ -324,7 +367,7 @@ class Klient:
             stop.set()
             vlakno.join()
             self._hlas('skoncila', duvod)
-        return {'duvod': duvod, 'hotove': self.hotove, 'neuspesne': self.neuspesne}
+        return {'duvod': duvod, 'hotove': self.hotove, 'neuspesne': self.neuspesne, 'pretizeni': self.pretizeni}
 
 
 def stav(projekt: Path, dataset: str, cerstvost_s: float = CERSTVOST_S) -> dict:

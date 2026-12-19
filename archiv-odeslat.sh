@@ -10,9 +10,10 @@
 #
 #   --priprava    prostředí v ARCHIV_DIR (kód, Python 3.12, závislosti ze zámku, tokenizer, poppler)
 #   --rozdel      výpis a části datasetu v zpracovani/DATASET/casti (existující nepřepíše)
-#   --klient      N stejných klientů (výchozí 1), walltime výchozí 24:00:00
+#   --klient      N stejných klientů (výchozí 1), walltime výchozí 24:00:00, s --zcu 72:00:00
 #   --soubeh N    dotazů rozpracovaných jedním klientem (výchozí 64, 2 procesy po N/2);
-#                 nastav zhruba na součet stropů karet v proxy (L40/L40S 14, H100 a RTX PRO 6000 32)
+#                 součet --soubeh všech klientů ≈ součet stropů karet při plné sestavě (L40/L40S 14,
+#                 H100 a RTX PRO 6000 32; dnes ~250, např. 5 klientů po 56); přebytek čeká ve frontě proxy
 #   --zcu         fronta zcu (uzly alfrid, fairshare ZČU zvlášť od zbytku MetaCentra)
 #   --nanecisto   vypíše příkazy qsub, nic neodešle
 #
@@ -30,7 +31,7 @@ ZCU=
 NANECISTO=
 
 napoveda() {
-    sed -n '7,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '7,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     echo "archiv-odeslat.sh: $1" >&2
     exit 2
 }
@@ -73,7 +74,8 @@ case $KROK in
     priprava) SELECT=1:ncpus=2:mem=8gb:scratch_local=20gb; VYCHOZI=2:00:00 ;;
     rozdel) SELECT=1:ncpus=1:mem=4gb:scratch_local=1gb; VYCHOZI=1:00:00 ;;
     # klient: vykreslování stránek ~4 CPU-s na stránku, 2 procesy po souběhu 32 (~4 karty H100)
-    klient) SELECT=1:ncpus=8:mem=24gb:scratch_local=10gb; VYCHOZI=24:00:00 ;;
+    # s --zcu (walltime až 720 h) na 3 dny: klienty stačí opravit jednou za 2–3 dny
+    klient) SELECT=1:ncpus=8:mem=24gb:scratch_local=10gb; VYCHOZI=24:00:00; [ -n "$ZCU" ] && VYCHOZI=72:00:00 ;;
 esac
 WALLTIME=${WALLTIME:-$VYCHOZI}
 [[ $WALLTIME =~ ^([0-9]+):([0-5][0-9]):([0-5][0-9])$ ]] || napoveda "walltime musí být H:MM:SS"

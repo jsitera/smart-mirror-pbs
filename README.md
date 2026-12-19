@@ -296,7 +296,8 @@ zabírají, každou udělají celou (OCR do `DATASET_ocr`, pak metadata do `DATA
 a berou další. Přerušená část se převezme a pokračuje od poslední hotové stránky.
 
 Skripty: `archiv-odeslat.sh` (odesílá úlohy), `archiv-uloha.sh` (úloha), `archiv.py` (řízení
-částí, jen standardní knihovna), `archivatorium-soubeh.patch` (místní `--concurrency` až 64).
+částí, jen standardní knihovna), `archivatorium-soubeh.patch` (místní úpravy: `--concurrency` až 64, limit dotazu z prostředí,
+šetrné ukončení na SIGTERM s uložením hotových stránek).
 
 ### Jednou předem (na frontendu)
 
@@ -318,16 +319,21 @@ cd /storage/plzen1/home/$USER/smart-mirror-pbs
 ./llm-odeslat.sh --pocet 4                                    # karty (velké), pracovníci pro proxy
 ./archiv-odeslat.sh --klient Oxford_2026-09 --pocet 1         # 1 klient (8 CPU) na ~4 karty H100
 ./archiv-odeslat.sh --klient Oxford_2026-09 --soubeh 28        # souběh podle karet: 2× L40S (strop 14 na kartu)
-./archiv-odeslat.sh --klient Oxford_2026-09 --soubeh 28 --zcu  # ve frontě zcu (alfrid, fairshare ZČU zvlášť)
+./archiv-odeslat.sh --klient Oxford_2026-09 --soubeh 28 --zcu  # ve frontě zcu (alfrid, fairshare ZČU zvlášť), výchozí walltime 72 h
+./archiv-odeslat.sh --klient Oxford_2026-09 --pocet 5 --soubeh 56 --zcu   # ostrý provoz: součet ≈ horní mez kapacity
 ./archiv-odeslat.sh --klient Oxford_2026-09 --walltime 2:00:00 --nanecisto   # jen vypíše qsub
 ```
 
 Klient s 8 CPU stačí asi na 4 karty H100 nebo 6 RTX PRO 6000 (vykreslování stránek je na CPU).
-`--soubeh` (výchozí 64) je počet dotazů rozpracovaných jedním klientem; nastav ho zhruba na součet
-stropů připojených karet v proxy (L40/L40S 14, H100 a RTX PRO 6000 32), jinak dotazy čekají ve frontě
-proxy a po 300 s se opakují.
+`--soubeh` (výchozí 64) je počet dotazů rozpracovaných jedním klientem. Součet `--soubeh` všech
+klientů nastav zhruba na součet stropů karet při plné sestavě (L40/L40S 14, H100 a RTX PRO 6000 32),
+například 5 klientů po 56. Když je karet méně, přebytek čeká ve frontě proxy v pořadí příchodu (až 840 s);
+když by čekání nestihl, proxy vrátí hned 429. Přetížení (429/503) klient nepočítá jako neúspěšný pokus:
+počká 5 min a krok zopakuje, započte ho až po 3 opakováních bez nového hotového `.md`.
 Klientů i pracovníků jde přidat nebo ubrat kdykoli; klient 30 min před koncem walltime nebere
-další krok a 10 min před koncem rozpracovanou část uvolní.
+další krok a 15 min před koncem pošle archivatoriu SIGTERM: to dokončí rozpracované stránky,
+zapíše je (částečné `.md` doplní další běh) a skončí; klient pak část uvolní.
+Přípravu (`--priprava`) nepouštěj, když běží klienti: přepisuje `kod/`, ze kterého běží.
 
 ### Stav
 

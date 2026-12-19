@@ -28,6 +28,12 @@ PROJEKT=${ARCHIV_PROJEKT:-/storage/plzen4-ntis/projects/NATOArchives}
 KROK=${ARCHIV_KROK:?chybí ARCHIV_KROK}
 KONEC=$(( $(date +%s) + ${ARCHIV_WALLTIME_S:?chybí ARCHIV_WALLTIME_S} ))
 [ -n "${SCRATCHDIR:-}" ] && trap 'clean_scratch' EXIT
+# Nic do domova uzlu: na uzlech ELIXIRu (elmo, praha5-elixir) má domov kvótu ~1,2 GB
+# (19. 12. 2026 ji vyčerpala mezipaměť conda z přípravy). Pracovní adresář a mezipaměti
+# nástrojů ve scratchi, ten po úloze zmizí.
+PRACOVNI=${SCRATCHDIR:-${TMPDIR:-/tmp}}
+export XDG_CACHE_HOME=$PRACOVNI/cache PIP_NO_CACHE_DIR=1
+cd "$PRACOVNI"
 # výstupy v projektu čte i autor (skupina projektu); prostředí s klíčem je 0700 zvlášť
 umask 007
 echo "OVERENI start $KROK uzel $(hostname -f) úloha ${PBS_JOBID:-?} konec $(date -d "@$KONEC" '+%F %T')"

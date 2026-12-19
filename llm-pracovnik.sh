@@ -60,6 +60,13 @@ LLM_DIR=${LLM_DIR:-/storage/plzen1/home/${USER:-$(id -un)}/smart-mirror-llm}
 LLM_REPO=${LLM_REPO:?úlohu odešli přes llm-odeslat.sh (chybí LLM_REPO)}
 SIF=$LLM_DIR/smart-mirror-llm-$IMAGE_TAG.sif
 JOB=${PBS_JOBID%%.*}
+# Nic do domova uzlu: na uzlech ELIXIRu má domov kvótu ~1,2 GB a singularity build
+# jinak píše mezipaměť do ~/.singularity. Vše ve scratchi, ten po úloze zmizí.
+SCRATCHDIR=${SCRATCHDIR:?úloha PBS bez SCRATCHDIR (chybí scratch_local)}
+export SINGULARITY_CACHEDIR=$SCRATCHDIR/singularity-cache APPTAINER_CACHEDIR=$SCRATCHDIR/singularity-cache \
+    SINGULARITY_TMPDIR=$SCRATCHDIR/build-tmp APPTAINER_TMPDIR=$SCRATCHDIR/build-tmp TMPDIR=$SCRATCHDIR/build-tmp \
+    XDG_CACHE_HOME=$SCRATCHDIR/cache PIP_NO_CACHE_DIR=1
+cd "$SCRATCHDIR"
 NODE=$(hostname -f)
 START=$(date +%s)
 
@@ -79,6 +86,7 @@ echo "uzel $NODE, úloha $PBS_JOBID, scratch $SCRATCHDIR, data $LLM_DIR"
 if [ -z "${NANECISTO:-}" ] && [ ! -f "$SIF" ]; then
     # Ne `singularity build docker://…`: odkazy ghcr.io do CDN platí pár minut
     # a velké vrstvy se nestihnou stáhnout (viz stahni-obraz.py).
+    mkdir -p "$TMPDIR" "$SINGULARITY_CACHEDIR" "$XDG_CACHE_HOME"
     echo "Stahuju $IMAGE:$IMAGE_TAG…"
     python3 "$LLM_REPO/stahni-obraz.py" "$IMAGE:$IMAGE_TAG" "$SCRATCHDIR/image.tar" "$SCRATCHDIR/blobs"
     echo "Převádím na $SIF…"
@@ -124,6 +132,9 @@ TUNEL=(ssh -N -i "$LLM_DIR/tunel_klic" -p "$TUNEL_PORT"
 
 if [ -n "${NANECISTO:-}" ]; then
     echo "socket na sulis163: $SOCKET"
+    for v in SINGULARITY_CACHEDIR APPTAINER_CACHEDIR SINGULARITY_TMPDIR APPTAINER_TMPDIR TMPDIR XDG_CACHE_HOME; do
+        echo "$v=${!v}"
+    done
     echo "${RUN[*]}"
     echo "${TUNEL[*]}"
     exit 0
@@ -131,7 +142,7 @@ fi
 
 echo "karta $KARTA, konec walltime $(date -d "@$KONEC" '+%F %T'), socket $SOCKET"
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader || true
-mkdir -p "$LLM_DIR/hf" "$SOCKDIR" "$SCRATCHDIR/home" "$SCRATCHDIR/tmp" "$SCRATCHDIR/vllm-cache"
+mkdir -p "$LLM_DIR/hf" "$SOCKDIR" "$SCRATCHDIR/home" "$SCRATCHDIR/tmp" "$SCRATCHDIR/vllm-cache" "$TMPDIR" "$XDG_CACHE_HOME"
 chmod 700 "$SOCKDIR"
 # Klíč jen přes soubor ve scratchi (0600), ať není v seznamu procesů.
 printf 'LLM_API_KEY=%s\n' "$(tr -d '\n' < "$LLM_DIR/pracovnik_klic")" > "$ENVFILE"

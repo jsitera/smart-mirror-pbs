@@ -1,7 +1,7 @@
 From ddcde2904e1274be426302eca3bfea2971aa32a8 Mon Sep 17 00:00:00 2001
 From: smart-mirror <smart-mirror@localhost>
 Date: Fri, 18 Dec 2026 11:27:01 +0000
-Subject: [PATCH 1/2] =?UTF-8?q?M=C3=ADstn=C3=AD:=20--concurrency=20a=C5=BE?=
+Subject: [PATCH 1/4] =?UTF-8?q?M=C3=ADstn=C3=AD:=20--concurrency=20a=C5=BE?=
  =?UTF-8?q?=2064=20pro=20vlastn=C3=AD=20endpoint=20(e-INFRA=20m=C3=A1=20li?=
  =?UTF-8?q?mit=204)?=
 MIME-Version: 1.0
@@ -84,7 +84,7 @@ index 9b10428..64a914d 100644
 From 54c94808859412cb260b1ee9a7125eba2f32791a Mon Sep 17 00:00:00 2001
 From: smart-mirror <smart-mirror@localhost>
 Date: Fri, 18 Dec 2026 22:00:00 +0100
-Subject: [PATCH 2/2] =?UTF-8?q?M=C3=ADstn=C3=AD:=20limit=20dotazu=20na=20L?=
+Subject: [PATCH 2/4] =?UTF-8?q?M=C3=ADstn=C3=AD:=20limit=20dotazu=20na=20L?=
  =?UTF-8?q?LM=20z=20ARCHIVATORIUM=5FLLM=5FTIMEOUT=5FS=20(proxy=20s=20front?=
  =?UTF-8?q?ou,=20v=C3=BDchoz=C3=AD=20300=20s)?=
 MIME-Version: 1.0
@@ -162,6 +162,395 @@ index bca8f7a..0f7ad54 100644
 +        monkeypatch.setenv("ARCHIVATORIUM_LLM_TIMEOUT_S", bad)
 +        with pytest.raises(ValueError):
 +            EinfraTransport("k", base_url="http://proxy.invalid/v1/")
+-- 
+2.39.5
+
+
+From f03eb92dca4f17ff8ff7c9b6fad27b5741922916 Mon Sep 17 00:00:00 2001
+From: smart-mirror <smart-mirror@localhost>
+Date: Sat, 19 Dec 2026 12:00:00 +0100
+Subject: [PATCH 3/4] =?UTF-8?q?M=C3=ADstn=C3=AD:=20=C5=A1etrn=C3=A9=20ukon?=
+ =?UTF-8?q?=C4=8Den=C3=AD=20na=20SIGTERM=20(hotov=C3=A9=20str=C3=A1nky=20d?=
+ =?UTF-8?q?o=20.md,=20k=C3=B3d=2075)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ archivatorium/cli.py                |  23 +++++-
+ archivatorium/ocr_engine.py         |  22 +++--
+ archivatorium/services/zastaveni.py |  39 +++++++++
+ tests/unit/test_zastaveni.py        | 120 ++++++++++++++++++++++++++++
+ 4 files changed, 195 insertions(+), 9 deletions(-)
+ create mode 100644 archivatorium/services/zastaveni.py
+ create mode 100644 tests/unit/test_zastaveni.py
+
+diff --git a/archivatorium/cli.py b/archivatorium/cli.py
+index 6d1da24..50a0352 100644
+--- a/archivatorium/cli.py
++++ b/archivatorium/cli.py
+@@ -15,6 +15,7 @@ import click
+ from archivatorium.core import run_processing
+ from archivatorium.data_model import ProcessingConfig
+ from archivatorium.processor_metadata import MetadataProcessor
++from archivatorium.services import zastaveni
+ from archivatorium.services.indexing_service import IndexEntry, IndexingService
+ from archivatorium.services.interlinking_service import InterlinkingService
+ from archivatorium.services.llm_budget import DOCUMENT_TOKEN_LIMIT, SizingError
+@@ -134,12 +135,16 @@ def _audit_command(stage: Stage) -> Callable[[Callable[..., None]], Callable[...
+                 invocation.settings["manifest_dir"] = manifest_dir.absolute()
+             try:
+                 try:
+-                    callback(**parameters, invocation=invocation)
++                    with zastaveni.zachytavat_sigterm():
++                        callback(**parameters, invocation=invocation)
+                 finally:
+                     if invocation.active:
+                         invocation.persist()
+             except ProvenanceError as exc:
+                 raise click.ClickException(str(exc)) from None
++            if zastaveni.ZASTAVIT.is_set():
++                click.echo(f"\n{zastaveni.ZNACKA}", err=True)
++                sys.exit(zastaveni.KOD_ZASTAVENO)
+ 
+         return click.option(
+             "--manifest-dir",
+@@ -517,6 +522,8 @@ def metadata(  # noqa: PLR0913
+     with click.progressbar(length=len(metadata_files), label="Processing Markdown") as bar:
+         if concurrency == 1:
+             for input_file in metadata_files:
++                if zastaveni.ZASTAVIT.is_set():
++                    break
+                 relative_path = input_file.relative_to(input_dir)
+                 try:
+                     frequent_tags = [
+@@ -531,8 +538,10 @@ def metadata(  # noqa: PLR0913
+         frequent_tags = [tag for tag, _ in processor.conceptual_tag_counts.most_common(50)]
+ 
+         def process_metadata_file(input_file: Path) -> tuple[Path, bool]:
+-            worker = processor.fork_for_parallel_document()
+             relative_path = input_file.relative_to(input_dir)
++            if zastaveni.ZASTAVIT.is_set():
++                return relative_path, False   # nezačatý dokument po SIGTERM
++            worker = processor.fork_for_parallel_document()
+             succeeded = worker.process_file(
+                 input_file,
+                 output_dir / relative_path,
+@@ -875,6 +884,8 @@ def ocr(  # noqa: PLR0913
+             assert engine is not None
+             with click.progressbar(pdf_files, label="Processing PDFs") as bar:
+                 for rel_path in bar:
++                    if zastaveni.ZASTAVIT.is_set():
++                        break
+                     pdf_file = pdf_files[rel_path]
+                     output_md = output_dir / rel_path
+                     try:
+@@ -883,6 +894,8 @@ def ocr(  # noqa: PLR0913
+                             output_md=output_md,
+                             page_header=not no_page_header,
+                         )
++                    except zastaveni.Zastaveno:
++                        click.echo(f"\nStopped {pdf_file.relative_to(input_dir)}", err=True)
+                     except Exception as e:
+                         click.echo(
+                             f"\nError processing {pdf_file.relative_to(input_dir)}: {e}", err=True
+@@ -893,6 +906,8 @@ def ocr(  # noqa: PLR0913
+             return
+ 
+         def process_pdf(rel_path: Path) -> tuple[Path, int, Exception | None]:
++            if zastaveni.ZASTAVIT.is_set():
++                return rel_path, 0, None   # nezačatý dokument po SIGTERM
+             engine = build_ocr_engine()
+             pdf_file = pdf_files[rel_path]
+             output_md = output_dir / rel_path
+@@ -920,7 +935,9 @@ def ocr(  # noqa: PLR0913
+                     rel_path, attempted_pages, error = future.result()
+                 except Exception as exc:
+                     error = exc
+-                if error is not None:
++                if isinstance(error, zastaveni.Zastaveno):
++                    click.echo(f"\nStopped {pdf_files[rel_path].relative_to(input_dir)}", err=True)
++                elif error is not None:
+                     source_path = pdf_files[rel_path].relative_to(input_dir)
+                     click.echo(f"\nError processing {source_path}: {error}", err=True)
+                 overall_attempted_pages += attempted_pages
+diff --git a/archivatorium/ocr_engine.py b/archivatorium/ocr_engine.py
+index 7feb82c..72b1c58 100644
+--- a/archivatorium/ocr_engine.py
++++ b/archivatorium/ocr_engine.py
+@@ -20,6 +20,7 @@ from archivatorium.services.llm_client import (
+     ModelRequest,
+     ReasoningDirective,
+ )
++from archivatorium.services import zastaveni
+ from archivatorium.services.ollama_client import OllamaTransport
+ from archivatorium.services.provenance import Invocation, ProvenanceError, atomic_publish
+ from archivatorium.utils.metadata import read_lineage, split_frontmatter, stringify_frontmatter
+@@ -524,20 +525,29 @@ class OCREngine:
+                         last_text = existing_text
+                         continue
+ 
++                    zastaveni.zkontroluj()
+                     attempted_pages += 1
+                     logger.info("Processing page %d/%d", i - s + 1, e - s + 1)
+                     png_path = None
+                     try:
+-                        png_path = self.render_pdf_page_to_png(input_pdf, i)
++                        try:
++                            png_path = self.render_pdf_page_to_png(input_pdf, i)
++                        except Exception:
++                            zastaveni.zkontroluj()   # pdftoppm padl kvůli SIGTERM skupiny procesů
++                            raise
+                         # Context is the previous page's content
+                         context_text = ""
+                         if self.profile.include_previous_page_context:
+                             context_text = last_text or all_pages.get(i - 1, "")
+-                        text = self.ocr_single_page(
+-                            image_path=png_path,
+-                            last_text=context_text,
+-                            num_ctx=OCR_CONTEXT_TOKENS,
+-                        )
++                        try:
++                            text = self.ocr_single_page(
++                                image_path=png_path,
++                                last_text=context_text,
++                                num_ctx=OCR_CONTEXT_TOKENS,
++                            )
++                        except Exception:
++                            zastaveni.zkontroluj()
++                            raise
+                         all_pages[i] = text.strip()
+                         recognized |= bool(all_pages[i])
+                         last_text = text
+diff --git a/archivatorium/services/zastaveni.py b/archivatorium/services/zastaveni.py
+new file mode 100644
+index 0000000..27b706f
+--- /dev/null
++++ b/archivatorium/services/zastaveni.py
+@@ -0,0 +1,39 @@
++"""Šetrné ukončení na SIGTERM (místní úprava smart-mirror pro běh v úlohách PBS).
++
++Signál nastaví ZASTAVIT: nové dokumenty se nezačnou, rozpracovaná stránka se dokončí
++a OCR před další stránkou vyhodí Zastaveno, takže `finally` v run_ocr zapíše .md
++s hotovými stránkami (další běh je přeskočí). Příkaz pak skončí kódem 75 se značkou
++ZNACKA na stderr, podle které klient pozná zastavení od chyby.
++"""
++from __future__ import annotations
++
++import signal
++import threading
++from collections.abc import Iterator
++from contextlib import contextmanager
++
++ZASTAVIT = threading.Event()
++KOD_ZASTAVENO = 75
++ZNACKA = "ARCHIVATORIUM_ZASTAVENO"
++
++
++class Zastaveno(Exception):
++    """Dokument přerušený kvůli zastavení (není chyba dokumentu)."""
++
++
++def zkontroluj() -> None:
++    if ZASTAVIT.is_set():
++        raise Zastaveno("zastaveno signálem")
++
++
++@contextmanager
++def zachytavat_sigterm() -> Iterator[None]:
++    """Po dobu příkazu SIGTERM jen nastaví ZASTAVIT (mimo hlavní vlákno nic nedělá)."""
++    if threading.current_thread() is not threading.main_thread():
++        yield
++        return
++    puvodni = signal.signal(signal.SIGTERM, lambda _s, _f: ZASTAVIT.set())
++    try:
++        yield
++    finally:
++        signal.signal(signal.SIGTERM, puvodni)
+diff --git a/tests/unit/test_zastaveni.py b/tests/unit/test_zastaveni.py
+new file mode 100644
+index 0000000..5554efd
+--- /dev/null
++++ b/tests/unit/test_zastaveni.py
+@@ -0,0 +1,120 @@
++"""Místní: šetrné ukončení na SIGTERM (smart-mirror, deploy/pbs/archivatorium-soubeh.patch)."""
++import os
++import signal
++import threading
++import time
++from pathlib import Path
++from unittest.mock import patch
++
++import pytest
++from click.testing import CliRunner
++
++from archivatorium.cli import cli
++from archivatorium.ocr_engine import OCREngine
++from archivatorium.services import zastaveni
++
++
++@pytest.fixture(autouse=True)
++def _cisty_priznak():
++    zastaveni.ZASTAVIT.clear()
++    yield
++    zastaveni.ZASTAVIT.clear()
++
++
++def _engine_s_strankami(tmp_path: Path, stranek: int, pri_strance):
++    """OCREngine s falešným vykreslením a OCR; pri_strance(i) se volá před OCR stránky i."""
++    engine = OCREngine()
++    png = tmp_path / "p.png"
++
++    def vykresli(_pdf, i):
++        png.write_bytes(b"x")
++        return png
++
++    def ocr(image_path, last_text="", num_ctx=None):
++        cislo = ocr.cislo = getattr(ocr, "cislo", 0) + 1
++        pri_strance(cislo)
++        return f"text {cislo}"
++
++    return engine, patch.multiple(engine, count_pdf_pages=lambda _p: stranek,
++                                  render_pdf_page_to_png=vykresli, ocr_single_page=ocr), ocr
++
++
++def test_zastaveni_ulozi_hotove_stranky(tmp_path):
++    def pri_strance(i):
++        if i == 2:
++            zastaveni.ZASTAVIT.set()   # signál přijde během 2. stránky: ta se dokončí, 3. ne
++
++    engine, zaplata, ocr = _engine_s_strankami(tmp_path, 4, pri_strance)
++    vystup = tmp_path / "d.md"
++    with zaplata, pytest.raises(zastaveni.Zastaveno):
++        engine.run_ocr(Path("d.pdf"), output_md=vystup, page_header=True)
++    text = vystup.read_text()
++    assert "# Page 1" in text and "# Page 2" in text and "# Page 3" not in text, text
++    assert ocr.cislo == 2
++
++
++def test_dalsi_beh_doplni_castecne_md(tmp_path):
++    vystup = tmp_path / "d.md"
++    vystup.write_text("---\n\n# Page 1\n\ntext 1\n\n---\n\n# Page 2\n\ntext 2\n")
++    volane = []
++    engine, zaplata, _ = _engine_s_strankami(tmp_path, 4, volane.append)
++    with zaplata:
++        engine.run_ocr(Path("d.pdf"), output_md=vystup, page_header=True)
++    assert len(volane) == 2   # jen stránky 3 a 4
++    assert "# Page 4" in vystup.read_text()
++
++
++def test_pad_renderu_pri_zastaveni_ulozi_hotove(tmp_path):
++    engine = OCREngine()
++    png = tmp_path / "p.png"
++
++    def vykresli(_pdf, i):
++        if i == 2:
++            zastaveni.ZASTAVIT.set()
++            raise OSError("pdftoppm ukončen signálem")
++        png.write_bytes(b"x")
++        return png
++
++    vystup = tmp_path / "d.md"
++    with patch.multiple(engine, count_pdf_pages=lambda _p: 3, render_pdf_page_to_png=vykresli,
++                        ocr_single_page=lambda *a, **k: "text 1"), pytest.raises(zastaveni.Zastaveno):
++        engine.run_ocr(Path("d.pdf"), output_md=vystup, page_header=True)
++    assert "# Page 1" in vystup.read_text() and "# Page 2" not in vystup.read_text()
++
++
++def test_sigterm_nastavi_priznak_a_vrati_obsluhu():
++    puvodni = signal.getsignal(signal.SIGTERM)
++    with zastaveni.zachytavat_sigterm():
++        os.kill(os.getpid(), signal.SIGTERM)
++        for _ in range(100):
++            if zastaveni.ZASTAVIT.is_set():
++                break
++            time.sleep(0.01)
++        assert zastaveni.ZASTAVIT.is_set()
++    assert signal.getsignal(signal.SIGTERM) == puvodni
++
++
++@pytest.mark.parametrize("soubeh", ["1", "2"])
++def test_cli_ocr_zastaveni_kod_75(tmp_path, soubeh):
++    vstup = tmp_path / "pdf"
++    vstup.mkdir()
++    for i in range(4):
++        (vstup / f"d{i}.pdf").write_bytes(b"%PDF-1.4\n")
++    volani = []
++    zamek = threading.Lock()
++
++    def run_ocr(**kw):
++        with zamek:
++            volani.append(kw["input_pdf"].name)
++        zastaveni.ZASTAVIT.set()
++        if len(volani) == 1:
++            raise zastaveni.Zastaveno()   # první dokument přerušený uprostřed
++
++    with patch("archivatorium.ocr_engine.OCREngine") as engine:
++        engine.return_value.run_ocr.side_effect = run_ocr
++        engine.return_value.last_run_attempted_pages = 1
++        vysledek = CliRunner().invoke(cli, ["ocr", str(vstup), str(tmp_path / "out"), "--concurrency", soubeh])
++    assert vysledek.exit_code == zastaveni.KOD_ZASTAVENO == 75, vysledek.output
++    assert zastaveni.ZNACKA in vysledek.output and "Error processing" not in vysledek.output, vysledek.output
++    assert "Stopped " in vysledek.output
++    assert len(volani) <= int(soubeh), volani   # nezačaté dokumenty se nespustí
+-- 
+2.39.5
+
+
+From 359a376d1613b515743b04f2fa8a64a73c6a25c0 Mon Sep 17 00:00:00 2001
+From: smart-mirror <smart-mirror@localhost>
+Date: Sat, 19 Dec 2026 12:30:00 +0100
+Subject: [PATCH 4/4] =?UTF-8?q?M=C3=ADstn=C3=AD:=20po=20SIGTERM=20neopakov?=
+ =?UTF-8?q?at=20ne=C3=BAsp=C4=9B=C5=A1n=C3=BD=20dotaz=20str=C3=A1nky=20(ne?=
+ =?UTF-8?q?p=C3=A1lit=20=C4=8Das=20na=20ukon=C4=8Den=C3=AD)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ archivatorium/ocr_engine.py  |  1 +
+ tests/unit/test_zastaveni.py | 19 +++++++++++++++++++
+ 2 files changed, 20 insertions(+)
+
+diff --git a/archivatorium/ocr_engine.py b/archivatorium/ocr_engine.py
+index 72b1c58..698fa21 100644
+--- a/archivatorium/ocr_engine.py
++++ b/archivatorium/ocr_engine.py
+@@ -389,6 +389,7 @@ class OCREngine:
+                 raise
+             except Exception as e:
+                 last_err = e
++                zastaveni.zkontroluj()   # po SIGTERM neopakovat (čekání by pálilo čas na ukončení)
+                 if self.provider == "ollama":
+                     logger.warning("Ollama call failed on attempt %d: %s", attempt, e)
+                 else:
+diff --git a/tests/unit/test_zastaveni.py b/tests/unit/test_zastaveni.py
+index 5554efd..b4e2ce9 100644
+--- a/tests/unit/test_zastaveni.py
++++ b/tests/unit/test_zastaveni.py
+@@ -118,3 +118,22 @@ def test_cli_ocr_zastaveni_kod_75(tmp_path, soubeh):
+     assert zastaveni.ZNACKA in vysledek.output and "Error processing" not in vysledek.output, vysledek.output
+     assert "Stopped " in vysledek.output
+     assert len(volani) <= int(soubeh), volani   # nezačaté dokumenty se nespustí
++
++
++def test_po_zastaveni_stranka_neopakuje(monkeypatch):
++    """Po SIGTERM se neúspěšný dotaz (např. 429 z fronty proxy) už neopakuje: nepálí 12 min na ukončení."""
++    engine = OCREngine()
++    spani = []
++    monkeypatch.setattr("archivatorium.ocr_engine.time.sleep", spani.append)
++
++    def selze(_request):
++        zastaveni.ZASTAVIT.set()
++        raise RuntimeError("HTTP 429")
++
++    monkeypatch.setattr(engine.llm_client, "generate_text", selze)
++    monkeypatch.setattr(engine, "_build_messages", lambda *a: [])
++    monkeypatch.setattr(engine, "_build_chat_request", lambda *a: {})
++    monkeypatch.setattr(engine, "_to_model_request", lambda *a: object())
++    with pytest.raises(zastaveni.Zastaveno):
++        engine.ocr_single_page(Path("p.png"))
++    assert spani == []
 -- 
 2.39.5
 
