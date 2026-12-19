@@ -32,6 +32,7 @@ MAX_POKUSU = 3
 MODEL = 'qwen3.8-27b'
 URL = 'https://smart-mirror.iotlab.zcu.cz/v1/'
 CHYBA_DOKUMENTU = 'Error processing '
+LIMIT_DOTAZU_S = 900     # limit dotazu archivatoria (patch, ARCHIVATORIUM_LLM_TIMEOUT_S): fronta proxy až 600 s
 
 
 class Chyba(Exception):
@@ -232,10 +233,11 @@ class Klient:
         self.logy.mkdir(parents=True, exist_ok=True)
         znacka = time.strftime('%Y%m%d-%H%M%S')
         procesy = []
+        env = {**os.environ, 'ARCHIVATORIUM_LLM_TIMEOUT_S': str(LIMIT_DOTAZU_S)}
         for i, strom in enumerate(self.strom(krok, stem, rels, self.procesu)):
             log = self.logy / f'{stem}-{krok}-{znacka}-{self.uloha or os.getpid()}-{i}.log'
             f = open(log, 'w')
-            procesy.append((subprocess.Popen(self._argumenty(krok, strom), stdout=f, stderr=subprocess.STDOUT,
+            procesy.append((subprocess.Popen(self._argumenty(krok, strom), stdout=f, stderr=subprocess.STDOUT, env=env,
                                              start_new_session=True), f, log))
         konec = time.monotonic() + lhuta
         vyprselo = False

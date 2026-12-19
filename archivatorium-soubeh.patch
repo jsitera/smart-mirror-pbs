@@ -1,9 +1,9 @@
 From ddcde2904e1274be426302eca3bfea2971aa32a8 Mon Sep 17 00:00:00 2001
 From: smart-mirror <smart-mirror@localhost>
 Date: Fri, 18 Dec 2026 11:27:01 +0000
-Subject: [PATCH] =?UTF-8?q?M=C3=ADstn=C3=AD:=20--concurrency=20a=C5=BE=206?=
- =?UTF-8?q?4=20pro=20vlastn=C3=AD=20endpoint=20(e-INFRA=20m=C3=A1=20limit?=
- =?UTF-8?q?=204)?=
+Subject: [PATCH 1/2] =?UTF-8?q?M=C3=ADstn=C3=AD:=20--concurrency=20a=C5=BE?=
+ =?UTF-8?q?=2064=20pro=20vlastn=C3=AD=20endpoint=20(e-INFRA=20m=C3=A1=20li?=
+ =?UTF-8?q?mit=204)?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -77,6 +77,91 @@ index 9b10428..64a914d 100644
  
  
  def test_ocr_help_documents_concurrency_option() -> None:
+-- 
+2.39.5
+
+
+From 54c94808859412cb260b1ee9a7125eba2f32791a Mon Sep 17 00:00:00 2001
+From: smart-mirror <smart-mirror@localhost>
+Date: Fri, 18 Dec 2026 22:00:00 +0100
+Subject: [PATCH 2/2] =?UTF-8?q?M=C3=ADstn=C3=AD:=20limit=20dotazu=20na=20L?=
+ =?UTF-8?q?LM=20z=20ARCHIVATORIUM=5FLLM=5FTIMEOUT=5FS=20(proxy=20s=20front?=
+ =?UTF-8?q?ou,=20v=C3=BDchoz=C3=AD=20300=20s)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ archivatorium/services/einfra_client.py | 19 ++++++++++++++++++-
+ tests/unit/test_einfra_provider.py      | 14 ++++++++++++++
+ 2 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/archivatorium/services/einfra_client.py b/archivatorium/services/einfra_client.py
+index a733ac4..63253da 100644
+--- a/archivatorium/services/einfra_client.py
++++ b/archivatorium/services/einfra_client.py
+@@ -3,6 +3,8 @@
+ from __future__ import annotations
+ 
+ import base64
++import math
++import os
+ import mimetypes
+ from collections.abc import Mapping
+ from pathlib import Path
+@@ -30,6 +32,21 @@ EINFRA_OFFICIAL_BASE_URL = "https://llm.ai.e-infra.cz/v1/"
+ EINFRA_STRUCTURED_OUTPUT_TOKENS = 32_768
+ EINFRA_OCR_OUTPUT_TOKENS = 16384
+ EINFRA_REQUEST_TIMEOUT = 300.0
++REQUEST_TIMEOUT_ENV = "ARCHIVATORIUM_LLM_TIMEOUT_S"
++
++
++def request_timeout() -> float:
++    """Client timeout; ARCHIVATORIUM_LLM_TIMEOUT_S overrides it (local proxy with a queue)."""
++    value = os.environ.get(REQUEST_TIMEOUT_ENV)
++    if value is None:
++        return EINFRA_REQUEST_TIMEOUT
++    try:
++        timeout = float(value)
++    except ValueError:
++        timeout = math.nan
++    if not math.isfinite(timeout) or timeout <= 0:
++        raise ValueError(f"{REQUEST_TIMEOUT_ENV} must be a positive number of seconds, got {value!r}")
++    return timeout
+ 
+ 
+ class EinfraTransport:
+@@ -49,7 +66,7 @@ class EinfraTransport:
+             api_key=api_key,
+             base_url=base_url,
+             max_retries=0,
+-            timeout=EINFRA_REQUEST_TIMEOUT,
++            timeout=request_timeout(),
+         )
+         self._capabilities: dict[str, ProviderCapability] = {}
+         self._capability_lock = Lock()
+diff --git a/tests/unit/test_einfra_provider.py b/tests/unit/test_einfra_provider.py
+index bca8f7a..0f7ad54 100644
+--- a/tests/unit/test_einfra_provider.py
++++ b/tests/unit/test_einfra_provider.py
+@@ -431,3 +431,17 @@ def test_budgeted_remote_context_rejection_does_not_repeat_payload():
+ 
+     assert "response body" not in str(error.value)
+     sdk.chat.completions.create.assert_called_once()
++
++
++def test_request_timeout_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
++    """Local endpoints with a queue (llm-proxy) may need longer than 300 s to the first byte."""
++    from archivatorium.services.einfra_client import EinfraTransport
++
++    monkeypatch.delenv("ARCHIVATORIUM_LLM_TIMEOUT_S", raising=False)
++    assert EinfraTransport("k", base_url="http://proxy.invalid/v1/")._client.timeout == 300.0
++    monkeypatch.setenv("ARCHIVATORIUM_LLM_TIMEOUT_S", "900")
++    assert EinfraTransport("k", base_url="http://proxy.invalid/v1/")._client.timeout == 900.0
++    for bad in ("0", "-5", "abc", "nan"):
++        monkeypatch.setenv("ARCHIVATORIUM_LLM_TIMEOUT_S", bad)
++        with pytest.raises(ValueError):
++            EinfraTransport("k", base_url="http://proxy.invalid/v1/")
 -- 
 2.39.5
 
