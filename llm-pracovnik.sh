@@ -114,6 +114,13 @@ fi
 KONEC=$(( START + WALLTIME_S ))
 KARTA=${LLM_KARTA:-$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)}
 SOCKET=$(jmeno_socketu "$PBS_JOBID" "$NODE" "${KARTA:-neznama}" "$KONEC")
+# Souběžné dotazy vLLM podle karty: velké (80–96 GB: H100, RTX PRO 6000) 64, ostatní 32
+# (L40/L40S dostanou od proxy stejně jen 14). Stejně jako PROXY_STROPY na sulis163
+# (smart_mirror_llm_proxy_stropy); pilot 18. 12.: H100 NVL při 31 dotazech KV cache 42 %.
+case $(printf '%s' "${KARTA:-}" | tr '[:upper:]' '[:lower:]') in
+    *h100*|*"rtx pro 6000"*) SOUBEH_VLLM=64 ;;
+    *) SOUBEH_VLLM=32 ;;
+esac
 
 # vLLM jen na unixovém socketu v adresáři 0700: ostatní uživatelé sdíleného
 # uzlu se k němu nedostanou (127.0.0.1 by byl dostupný všem na uzlu).
@@ -122,7 +129,7 @@ VLLM_SOCK=$SOCKDIR/vllm.sock
 ENVFILE=$SCRATCHDIR/env-llm
 RUN=(singularity run --nv --cleanenv --env-file "$ENVFILE" --home "$SCRATCHDIR/home"
      -B "$LLM_DIR/hf:/data/hf" -B "$SOCKDIR" -B "$SCRATCHDIR/tmp:/tmp"
-     --env "LLM_UDS=$VLLM_SOCK,LLM_MAX_MODEL_LEN=$KONTEXT,HF_HOME=/data/hf,VLLM_CACHE_ROOT=$SCRATCHDIR/vllm-cache,XDG_CACHE_HOME=/tmp/.cache,TRITON_CACHE_DIR=/tmp/triton,VLLM_HOST_IP=127.0.0.1,GLOO_SOCKET_IFNAME=lo"
+     --env "LLM_UDS=$VLLM_SOCK,LLM_MAX_MODEL_LEN=$KONTEXT,LLM_MAX_NUM_SEQS=$SOUBEH_VLLM,HF_HOME=/data/hf,VLLM_CACHE_ROOT=$SCRATCHDIR/vllm-cache,XDG_CACHE_HOME=/tmp/.cache,TRITON_CACHE_DIR=/tmp/triton,VLLM_HOST_IP=127.0.0.1,GLOO_SOCKET_IFNAME=lo"
      "$SIF")
 TUNEL=(ssh -N -i "$LLM_DIR/tunel_klic" -p "$TUNEL_PORT"
        -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3
