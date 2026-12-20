@@ -8,6 +8,8 @@
 Vstup P/D, výstupy P/D_ocr a P/D_metadata (zadání autora), pracovní adresář P/zpracovani/D:
 casti/cast-NNNN.txt (relativní cesty PDF), značky cast-NNNN.{ocr-hotovo,metadata-hotovo,pokusy,chyba},
 zabrání cast-NNNN.zabrano/ (mkdir je atomický i na NFS), stav/<úloha>.json, logy/.
+Klient drží nejvýš 2 části naráz: na konci části (volno ≥ 1/4 souběhu) zabere další s volným souběhem.
+Hlášení jde i na llm-proxy (POST …/v1/archiv/hlaseni, sekce Klienti na /llm-stav/).
 Návrh: docs/superpowers/specs/2026-12-18-archivatorium-pbs-design.md (soukromé repo smart-mirror)."""
 import argparse
 import json
@@ -20,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path, PurePosixPath
 
 MAX_BAJTU = 2 * 1024 ** 3
@@ -36,21 +39,84 @@ CHYBA_DOKUMENTU = 'Error processing '
 # Limit dotazu archivatoria (patch, ARCHIVATORIUM_LLM_TIMEOUT_S; OpenAI klient: čekání na každý bajt).
 # Metadata jdou bez streamu: limit pokrývá frontu proxy (PROXY_FRONTA_S 840 s) i celé generování.
 LIMIT_DOTAZU_S = 1500
-# Přetížení proxy (429/503) se nepočítá jako pokus o část: krok se po pauze opakuje, dokud přibývají
+# Přetížení proxy (429/503, výpadek níže) se nepočítá jako pokus o část: krok se po pauze opakuje, dokud přibývají
 # hotová .md; po MAX_PRETIZENI_BEZ_POKROKU opakováních bez nového .md se započte jako běžný pokus.
 CEKANI_PRI_PRETIZENI_S = 300
 MAX_PRETIZENI_BEZ_POKROKU = 3
-ZNAKY_PRETIZENI = ('(HTTP 429)', '(HTTP 503)')
+# Výpadek proxy (restart, pád, 19. 12. 2026) se počítá stejně: 502/504 z nginx, spojení nebo limit
+# bez kódu („transient“ bez HTTP) a utržený stream. HTTP 500 a ostatní 4xx jsou chyby dokumentu.
+ZNAKY_PRETIZENI = ('(HTTP 429)', '(HTTP 503)', '(HTTP 502)', '(HTTP 504)', 'ended before completion')
+KONEC_SPOJENI = 'failed: transient'
+
+
+def je_pretizeni(radek: str) -> bool:
+    return any(z in radek for z in ZNAKY_PRETIZENI) or radek.rstrip().endswith(KONEC_SPOJENI)
+# Překryv částí (dlouhé konce částí, 19. 12. 2026): když běžící část využívá souběh klienta
+# z méně než 3/4, klient vedle zabere další část s volným souběhem; nejvýš MAX_CASTI naráz.
+MAX_CASTI = 2
+KONTROLA_S = 30
+# Archivatorium (OCR) zapíše po každém dokončeném PDF (úspěch, chyba i zastavení) tento řádek.
+ZNACKA_DOKUMENTU = b'OCR cumulative timing:'
+HLASENI_PROXY_TIMEOUT_S = 5
+HLASENI_CHYBA_ZNOVU_S = 600
 
 
 class Chyba(Exception):
     pass
 
 
+def hlaseni_url(url: str) -> str:
+    """Kam posílat hlášení klienta (llm-proxy, sekce Klienti na /llm-stav/; nginx pouští jen /v1/)."""
+    return url.rstrip('/') + '/archiv/hlaseni'
+
+
+hlaseni_url_z = hlaseni_url    # Klient má parametr stejného jména
+
+
+def soubeh_dalsi_casti(rozpocet: int, vyuziti: list, max_casti: int) -> int:
+    """Souběh pro další část (0 = nezabírat): bez běžící části celý rozpočet klienta, jinak volný
+    souběh, pokud je aspoň 1/4 rozpočtu a běží méně než max_casti částí."""
+    if not vyuziti:
+        return rozpocet
+    volno = rozpocet - sum(vyuziti)
+    return volno if len(vyuziti) < max_casti and volno >= max(1, rozpocet // 4) else 0
+
+
+class Sledovani:
+    """Počet dokumentů dokončených procesem archivatoria podle jeho logu; čte jen přírůstky po celých řádcích."""
+
+    def __init__(self, log: Path):
+        self.log, self.pozice, self.pocet = log, 0, 0
+
+    def dokonceno(self) -> int:
+        try:
+            with open(self.log, 'rb') as f:
+                f.seek(self.pozice)
+                data = f.read()
+        except OSError:
+            return self.pocet
+        konec = data.rfind(b'\n') + 1
+        self.pocet += data[:konec].count(ZNACKA_DOKUMENTU)
+        self.pozice += konec
+        return self.pocet
+
+
+class Beh:
+    """Jedna zabraná část ve vlastním vlákně: rozpočet souběhu a procesy právě běžícího kroku."""
+
+    def __init__(self, txt: Path, zabor: Path, soubeh: int):
+        self.txt, self.zabor, self.soubeh, self.stem = txt, zabor, soubeh, txt.stem
+        self.krok = None
+        self.procesy: list = []      # (Popen, Sledovani, kus, souběh procesu)
+        self.vysledek = None
+        self.vyjimka = None
+        self.vlakno = None
+
+
 def chyby_dokumentu(text: str) -> tuple:
     """(chyb dokumentů celkem, z toho přetížení proxy) z logu archivatoria."""
     radky = [r for r in text.splitlines() if CHYBA_DOKUMENTU in r]
-    return len(radky), sum(any(z in r for z in ZNAKY_PRETIZENI) for r in radky)
+    return len(radky), sum(je_pretizeni(r) for r in radky)
 
 
 def soubeh_na_proces(celkem: int, procesu: int) -> int:
@@ -71,6 +137,11 @@ def staged_pdf(zaznam: str) -> str:
     """Kam archivatorium při OCR nalinkuje zdrojové PDF (staged_pdf_path)."""
     p = PurePosixPath(zaznam)
     return str(p.parent / 'pdf' / (p.stem + '.pdf'))
+
+
+def kusy(rels: list, procesu: int) -> list:
+    """Seznam rozdělený pro `procesu` procesů (souvislé kusy, prázdné vynechá)."""
+    return [k for k in (rels[i * len(rels) // procesu:(i + 1) * len(rels) // procesu] for i in range(procesu)) if k]
 
 
 def _zapis(cesta: Path, text: str) -> None:
@@ -128,7 +199,8 @@ class Klient:
                  soubeh: int = 32, procesu: int = 2, cerstvost_s: float = CERSTVOST_S,
                  rezerva_s: float = REZERVA_S, min_zbyva_s: float = MIN_ZBYVA_S, hlaseni_s: float = HLASENI_S,
                  cekani_na_ukonceni_s: float = CEKANI_NA_UKONCENI_S,
-                 cekani_pri_pretizeni_s: float = CEKANI_PRI_PRETIZENI_S):
+                 cekani_pri_pretizeni_s: float = CEKANI_PRI_PRETIZENI_S,
+                 max_casti: int = MAX_CASTI, kontrola_s: float = KONTROLA_S, hlaseni_url=None):
         self.vstup, self.ocr, self.meta = projekt / dataset, projekt / f'{dataset}_ocr', projekt / f'{dataset}_metadata'
         prac = projekt / 'zpracovani' / dataset
         self.casti, self.logy, self.stav_soubor = prac / 'casti', prac / 'logy', prac / 'stav' / f'{uloha or "mistni"}.json'
@@ -138,11 +210,18 @@ class Klient:
         self.cerstvost_s, self.rezerva_s, self.min_zbyva_s, self.hlaseni_s = cerstvost_s, rezerva_s, min_zbyva_s, hlaseni_s
         self.cekani_na_ukonceni_s, self.cekani_pri_pretizeni_s = cekani_na_ukonceni_s, cekani_pri_pretizeni_s
         self.pretizeni = 0
+        self.dataset = dataset
+        self.max_casti, self.kontrola_s = max_casti, kontrola_s
+        # None: z url (produkce), '': hlášení na proxy vypnuté (testy)
+        self.hlaseni_url = hlaseni_url_z(url) if hlaseni_url is None else hlaseni_url
+        self._klic_text = None
+        self._hlaseni_chyba = None
         self.start = time.time()
         self.hotove: list = []
         self.neuspesne: list = []
-        self.prace = {'cast': None, 'krok': None, 'rels': [], 'zabor': None}
+        self.prace: dict = {}        # část → {cast, krok, rels, zabor, soubeh}, v pořadí zabrání
         self._zamek = threading.Lock()
+        self._zmena = threading.Event()
 
     def zbyva(self) -> float:
         return self.konec - time.time()
@@ -192,18 +271,45 @@ class Klient:
 
     def _hlas(self, stav: str = 'bezi', duvod: str = '') -> None:
         with self._zamek:
-            p = dict(self.prace)
-        if p['zabor'] is not None:
+            prace = [dict(p) for p in self.prace.values()]
+            hotove, neuspesne = list(self.hotove), list(self.neuspesne)
+        for p in prace:
             try:
                 (p['zabor'] / 'hlaseni').touch()
             except OSError:
                 pass
-        _zapis(self.stav_soubor, json.dumps({
-            'uloha': self.uloha, 'uzel': self.uzel, 'stav': stav, 'duvod': duvod, 'start': self.start,
-            'konec_walltime': self.konec, 'hlaseni': time.time(), 'cast': p['cast'], 'krok': p['krok'],
-            'pdf': len(p['rels']), 'hotovo': self._hotovo_vystupu(p['krok'], p['rels']) if p['krok'] else 0,
-            'hotove_casti': self.hotove, 'neuspesne_casti': self.neuspesne, 'pretizeni': self.pretizeni},
-            ensure_ascii=False, indent=1))
+        polozky = [{'cast': p['cast'], 'krok': p['krok'], 'pdf': len(p['rels']),
+                    'hotovo': self._hotovo_vystupu(p['krok'], p['rels']) if p['krok'] else 0,
+                    'soubeh': p['soubeh']} for p in prace]
+        prvni = polozky[0] if polozky else {'cast': None, 'krok': None, 'pdf': 0, 'hotovo': 0}
+        zprava = {
+            'uloha': self.uloha, 'uzel': self.uzel, 'dataset': self.dataset, 'stav': stav, 'duvod': duvod,
+            'start': self.start, 'konec_walltime': self.konec, 'hlaseni': time.time(),
+            'soubeh': self.soubeh * self.procesu, 'procesu': self.procesu,
+            # první (nejstarší) část i nahoře: starší `archiv.py stav` a čtení přes MCP
+            'cast': prvni['cast'], 'krok': prvni['krok'], 'pdf': prvni['pdf'], 'hotovo': prvni['hotovo'],
+            'prace': polozky, 'hotove_casti': hotove, 'neuspesne_casti': neuspesne, 'pretizeni': self.pretizeni}
+        _zapis(self.stav_soubor, json.dumps(zprava, ensure_ascii=False, indent=1))
+        self._posli_hlaseni(zprava)
+
+    def _posli_hlaseni(self, zprava: dict) -> None:
+        """Hlášení na llm-proxy (POST …/v1/archiv/hlaseni); výpadek klienta nezastaví, jen řádek do stderr."""
+        if not self.hlaseni_url:
+            return
+        try:
+            if self._klic_text is None:
+                self._klic_text = self.klic.read_text().strip()
+            pozadavek = urllib.request.Request(
+                self.hlaseni_url, data=json.dumps(zprava, ensure_ascii=False).encode(), method='POST',
+                headers={'Authorization': f'Bearer {self._klic_text}', 'Content-Type': 'application/json'})
+            with urllib.request.urlopen(pozadavek, timeout=HLASENI_PROXY_TIMEOUT_S) as odpoved:
+                odpoved.read()
+            self._hlaseni_chyba = None
+        except (OSError, ValueError) as e:
+            ted = time.time()
+            if self._hlaseni_chyba is None or ted - self._hlaseni_chyba > HLASENI_CHYBA_ZNOVU_S:
+                print(f'archiv: hlášení na proxy selhalo: {e}', file=sys.stderr, flush=True)
+                self._hlaseni_chyba = ted
 
     def _hlasic(self, stop: threading.Event) -> None:
         while not stop.wait(self.hlaseni_s):
@@ -217,9 +323,8 @@ class Klient:
         """Stromy symlinků (stejné relativní cesty) pro `procesu` procesů; prázdné vynechá."""
         zaklad = self.scratch / f'{stem}-{krok}'
         shutil.rmtree(zaklad, ignore_errors=True)
-        kusy = [rels[i * len(rels) // procesu:(i + 1) * len(rels) // procesu] for i in range(procesu)]
         stromy = []
-        for i, kus in enumerate(k for k in kusy if k):
+        for i, kus in enumerate(kusy(rels, procesu)):
             strom = zaklad / str(i)
             for rel in kus:
                 if krok == 'ocr':
@@ -235,29 +340,45 @@ class Klient:
             stromy.append(strom)
         return stromy
 
-    def _argumenty(self, krok: str, strom: Path) -> list:
+    def _argumenty(self, krok: str, strom: Path, soubeh=None) -> list:
         out = self.ocr if krok == 'ocr' else self.meta
         a = [*self.prikaz, '-v', krok, str(strom), str(out), '--llm-provider', 'e-infra', '--llm-base-url', self.url,
-             '--llm-api-key-file', str(self.klic), '--model', MODEL, '--concurrency', str(self.soubeh)]
+             '--llm-api-key-file', str(self.klic), '--model', MODEL,
+             '--concurrency', str(soubeh or self.soubeh)]
         if krok == 'ocr':
             return a + ['--mode', 'qwen38']
         return a + ['--model-think', 'medium', '--hierarchy-file', str(self.temata), '--tags-file', str(self.stitky),
                     '--llm-tokenizer-file', str(self.tokenizer)]
 
-    def krok(self, krok: str, stem: str, rels: list) -> str:
-        """ok | chyba | cas | pretizeni"""
+    def krok(self, krok: str, stem: str, rels: list, soubeh=None, beh=None) -> str:
+        """ok | chyba | cas | pretizeni; soubeh = rozpočet části (výchozí celý souběh klienta)."""
         lhuta = self.zbyva() - self.rezerva_s
         if lhuta <= 0:
             return 'cas'
+        rozpocet = soubeh or self.soubeh * self.procesu
+        procesu = max(1, min(self.procesu, len(rels), rozpocet))
+        na_proces = max(1, min(self.soubeh, rozpocet // procesu))
         self.logy.mkdir(parents=True, exist_ok=True)
         znacka = time.strftime('%Y%m%d-%H%M%S')
-        procesy = []
+        procesy, sledovane = [], []
         env = {**os.environ, 'ARCHIVATORIUM_LLM_TIMEOUT_S': str(LIMIT_DOTAZU_S)}
-        for i, strom in enumerate(self.strom(krok, stem, rels, self.procesu)):
+        for i, (strom, kus) in enumerate(zip(self.strom(krok, stem, rels, procesu), kusy(rels, procesu))):
             log = self.logy / f'{stem}-{krok}-{znacka}-{self.uloha or os.getpid()}-{i}.log'
             f = open(log, 'w')
-            procesy.append((subprocess.Popen(self._argumenty(krok, strom), stdout=f, stderr=subprocess.STDOUT, env=env,
-                                             start_new_session=True), f, log))
+            procesy.append((subprocess.Popen(self._argumenty(krok, strom, na_proces), stdout=f,
+                                             stderr=subprocess.STDOUT, env=env, start_new_session=True), f, log))
+            sledovane.append((procesy[-1][0], Sledovani(log), kus, na_proces))
+        if beh is not None:
+            with self._zamek:   # najednou: do té doby se počítá celý rozpočet části
+                beh.krok, beh.procesy = krok, sledovane
+        try:
+            return self._dokonci_krok(krok, stem, rels, procesy, lhuta)
+        finally:
+            if beh is not None:
+                with self._zamek:
+                    beh.procesy = []
+
+    def _dokonci_krok(self, krok: str, stem: str, rels: list, procesy: list, lhuta: float) -> str:
         konec = time.monotonic() + lhuta
         vyprselo = False
         for p, _, _ in procesy:
@@ -294,22 +415,23 @@ class Klient:
             return 'pretizeni'
         return 'ok' if all(k == 0 for k in kody) and not chyb and not chybi else 'chyba'
 
-    def _zpracuj(self, txt: Path, zabor: Path) -> str:
+    def _zpracuj(self, txt: Path, zabor: Path, beh=None) -> str:
         stem = txt.stem
         rels = [r for r in txt.read_text().splitlines() if r]
+        soubeh = beh.soubeh if beh is not None else self.soubeh * self.procesu
         for krok in ('ocr', 'metadata'):
             if (self.casti / f'{stem}.{krok}-hotovo').exists():
                 continue
             if self.zbyva() < self.min_zbyva_s:
                 return 'cas'
             with self._zamek:
-                self.prace = {'cast': stem, 'krok': krok, 'rels': rels, 'zabor': zabor}
+                self.prace[stem] = {'cast': stem, 'krok': krok, 'rels': rels, 'zabor': zabor, 'soubeh': soubeh}
             self._hlas()
             t0 = time.time()
             bez_pokroku = 0
             while True:
                 pred = self._hotovo_vystupu(krok, rels)
-                vysledek = self.krok(krok, stem, rels)
+                vysledek = self.krok(krok, stem, rels, soubeh, beh)
                 if vysledek != 'pretizeni':
                     break
                 bez_pokroku = 0 if self._hotovo_vystupu(krok, rels) > pred else bez_pokroku + 1
@@ -331,42 +453,95 @@ class Klient:
                 pokusu = len((self.casti / f'{stem}.pokusy').read_text().splitlines())
                 if pokusu >= MAX_POKUSU:
                     _zapis(self.casti / f'{stem}.chyba', json.dumps({'krok': krok, 'pokusu': pokusu, 'uloha': self.uloha}))
-                self.neuspesne.append(stem)
+                with self._zamek:
+                    self.neuspesne.append(stem)
                 return 'chyba'
             _zapis(self.casti / f'{stem}.{krok}-hotovo', json.dumps(
                 {'uloha': self.uloha, 'uzel': self.uzel, 'trvani_s': round(time.time() - t0), 'pdf': len(rels)}))
-        self.hotove.append(stem)
+        with self._zamek:
+            self.hotove.append(stem)
         return 'ok'
+
+    # --- překryv částí ---------------------------------------------------------------------
+    def _vyuziti(self, b: Beh) -> int:
+        """Kolik souběhu část právě využívá: u běžícího procesu zbývající dokumenty (nejvýš jeho souběh,
+        aspoň 1), mimo běh kroku (start, pauza po přetížení) celý rozpočet části."""
+        with self._zamek:
+            krok, procesy = b.krok, list(b.procesy)
+        if not procesy:
+            return b.soubeh
+        vyuziti = 0
+        for proces, sledovani, kus, soubeh in procesy:
+            if proces.poll() is not None:
+                continue
+            hotovo = sledovani.dokonceno() if krok == 'ocr' else self._hotovo_vystupu(krok, kus)
+            vyuziti += max(1, min(soubeh, len(kus) - hotovo))
+        return vyuziti
+
+    def _cast_ve_vlakne(self, b: Beh) -> None:
+        try:
+            b.vysledek = self._zpracuj(b.txt, b.zabor, b)
+        except BaseException as e:   # hlavní vlákno ji po úklidu vyhodí
+            b.vyjimka = e
+        finally:
+            with self._zamek:
+                self.prace.pop(b.stem, None)
+            self._zmena.set()
+
+    def _spust(self, txt: Path, zabor: Path, soubeh: int) -> Beh:
+        b = Beh(txt, zabor, soubeh)
+        b.vlakno = threading.Thread(target=self._cast_ve_vlakne, args=(b,), name=f'archiv-{txt.stem}', daemon=True)
+        b.vlakno.start()
+        return b
+
+    def _uklid(self, b: Beh) -> None:
+        shutil.rmtree(b.zabor, ignore_errors=True)
+        shutil.rmtree(self.scratch / f'{b.stem}-ocr', ignore_errors=True)
+        shutil.rmtree(self.scratch / f'{b.stem}-metadata', ignore_errors=True)
 
     def bez(self) -> dict:
         stop = threading.Event()
         vlakno = threading.Thread(target=self._hlasic, args=(stop,), daemon=True)
         vlakno.start()
-        duvod = 'vse_hotovo'
+        rozpocet = self.soubeh * self.procesu
+        duvod, zabirat, vyjimka, behy = 'vse_hotovo', True, None, []
         try:
             while True:
-                if self.zbyva() < self.min_zbyva_s:
-                    duvod = 'malo_casu'
+                self._zmena.clear()
+                for b in [b for b in behy if not b.vlakno.is_alive()]:
+                    behy.remove(b)
+                    self._uklid(b)
+                    if b.vyjimka is not None:
+                        vyjimka, zabirat = vyjimka or b.vyjimka, False
+                    elif b.vysledek == 'cas':
+                        duvod, zabirat = 'cas', False
+                if zabirat and self.zbyva() < self.min_zbyva_s:
+                    duvod, zabirat = 'malo_casu', False
+                if zabirat and len(behy) < self.max_casti:
+                    soubeh = soubeh_dalsi_casti(rozpocet, [self._vyuziti(b) for b in behy], self.max_casti)
+                    if soubeh:
+                        dalsi = self._dalsi()
+                        if dalsi is not None:
+                            behy.append(self._spust(*dalsi, soubeh=soubeh))
+                            continue
+                        if not behy:
+                            break
+                if not behy:
                     break
-                dalsi = self._dalsi()
-                if dalsi is None:
-                    break
-                txt, zabor = dalsi
-                try:
-                    vysledek = self._zpracuj(txt, zabor)
-                finally:
-                    with self._zamek:
-                        self.prace = {'cast': None, 'krok': None, 'rels': [], 'zabor': None}
-                    shutil.rmtree(zabor, ignore_errors=True)
-                    shutil.rmtree(self.scratch / f'{txt.stem}-ocr', ignore_errors=True)
-                    shutil.rmtree(self.scratch / f'{txt.stem}-metadata', ignore_errors=True)
-                if vysledek == 'cas':
-                    duvod = 'cas'
-                    break
+                self._zmena.wait(self.kontrola_s)
         finally:
+            for b in behy:
+                b.vlakno.join()
+                self._uklid(b)
+                if b.vyjimka is not None:
+                    vyjimka = vyjimka or b.vyjimka
+                elif b.vysledek == 'cas':
+                    duvod = 'cas'
             stop.set()
             vlakno.join()
             self._hlas('skoncila', duvod)
+        if vyjimka is not None:
+            raise vyjimka
         return {'duvod': duvod, 'hotove': self.hotove, 'neuspesne': self.neuspesne, 'pretizeni': self.pretizeni}
 
 
@@ -408,8 +583,10 @@ def stav_text(s: dict) -> str:
         radky.append('chybné části: ' + ', '.join(s['chybne']))
     for u in s['ulohy']:
         if u.get('stav') == 'bezi' and u.get('cerstve'):
-            radky.append(f"úloha {u['uloha']} na {u['uzel']}: {u.get('cast')} {u.get('krok')} "
-                         f"{u.get('hotovo')}/{u.get('pdf')}, do konce walltime {int(u['konec_walltime'] - time.time()) // 60} min")
+            prace = u.get('prace') or [{k: u.get(k) for k in ('cast', 'krok', 'hotovo', 'pdf')}]
+            casti = ', '.join(f"{p.get('cast')} {p.get('krok')} {p.get('hotovo')}/{p.get('pdf')}" for p in prace)
+            radky.append(f"úloha {u['uloha']} na {u['uzel']}: {casti}, "
+                         f"do konce walltime {int(u['konec_walltime'] - time.time()) // 60} min")
     return '\n'.join(radky)
 
 
