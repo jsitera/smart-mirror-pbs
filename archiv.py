@@ -5,15 +5,19 @@
     archiv.py klient --projekt P --dataset D --archiv-dir A --konec EPOCH [--soubeh-celkem 64 | --soubeh 32] [--procesu 2]
     archiv.py stav   --projekt P --dataset D
     archiv.py stranky --projekt P --dataset D [--casti 1-20,25] [--vlaken 8] [--pdfinfo pdfinfo] [--prepsat]
+    archiv.py prehled --projekt P --dataset D [--archiv-dir A [--url URL]]
 
 Vstup P/D, výstupy P/D_ocr a P/D_metadata (zadání autora), pracovní adresář P/zpracovani/D:
 casti/cast-NNNN.txt (relativní cesty PDF), cast-NNNN.stranky (stránky PDF, archiv.py stranky), značky cast-NNNN.{ocr-hotovo,metadata-hotovo,pokusy,chyba},
 zabrání cast-NNNN.zabrano/ (mkdir je atomický i na NFS), stav/<úloha>.json, logy/.
 Klient drží nejvýš 2 části naráz: na konci části (volno ≥ 1/4 souběhu) zabere další s volným souběhem.
 Hlášení jde i na llm-proxy (POST …/v1/archiv/hlaseni, sekce Klienti na /llm-stav/).
+Přehled datasetu (dokumenty a stránky celkem a hotové, P/zpracovani/D/prehled.json) spočítá jeden z klientů
+jednou za 15 min a klienti ho posílají na POST …/v1/archiv/prehled (sekce Datasety na /llm-stav/).
 Návrh: docs/superpowers/specs/2026-12-18-archivatorium-pbs-design.md (soukromé repo smart-mirror)."""
 import argparse
 import json
+import math
 import os
 import shutil
 import signal
@@ -63,6 +67,10 @@ ZNACKA_STRANKY = b'characters of OCR text from model'
 PDFINFO_TIMEOUT_S = 120
 HLASENI_PROXY_TIMEOUT_S = 5
 HLASENI_CHYBA_ZNOVU_S = 600
+PREHLED_S = 900           # přehled datasetu starší než 15 min klient přepočítá (jeden naráz, zámek prehled.pocita)
+PREHLED_ZNOVU_S = 300     # stejný přehled pošle proxy znovu nejdřív po 5 min (po restartu proxy ho má zpět)
+LIMIT_PREHLEDU_S = 600    # výpočet přehledu nejvýš 10 min, pak neúplný
+ZAMEK_PREHLEDU_S = 1800   # zámek výpočtu starší než 30 min patří spadlému klientovi
 
 
 class Chyba(Exception):
@@ -75,6 +83,20 @@ def hlaseni_url(url: str) -> str:
 
 
 hlaseni_url_z = hlaseni_url    # Klient má parametr stejného jména
+
+
+def prehled_url(hlaseni: str) -> str:
+    """Kam posílat přehled datasetu: vedle hlášení (…/v1/archiv/prehled)."""
+    return hlaseni.rsplit('/', 1)[0] + '/prehled'
+
+
+def posli_json(url: str, klic: str, data: dict) -> None:
+    """POST JSON s klíčem API (hlášení a přehled pro llm-proxy); chyby jako OSError/ValueError."""
+    pozadavek = urllib.request.Request(
+        url, data=json.dumps(data, ensure_ascii=False).encode(), method='POST',
+        headers={'Authorization': f'Bearer {klic}', 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(pozadavek, timeout=HLASENI_PROXY_TIMEOUT_S) as odpoved:
+        odpoved.read()
 
 
 def soubeh_dalsi_casti(rozpocet: int, vyuziti: list, max_casti: int) -> int:
@@ -183,6 +205,113 @@ def spocitej_stranky(projekt: Path, dataset: str, *, pdfinfo: str = 'pdfinfo', v
     return souhrn
 
 
+def prehled(projekt: Path, dataset: str, limit_s: float = LIMIT_PREHLEDU_S) -> dict:
+    """Dokumenty a stránky datasetu celkem a hotové po OCR a po metadatech, stav částí.
+
+    Levně: počty ze seznamů částí a cast-NNNN.stranky; část se značkou kroku je v tom kroku celá hotová,
+    jinak jedno čtení každého adresáře výstupu (hotové jsou dokumenty s .md). Metadata se u části bez
+    ocr-hotovo nehledají (krok metadat začne až po OCR). Stránky jen u částí s .stranky
+    (casti_bez_stranek); po limit_s zbytek přeskočí a vrátí neuplne=True."""
+    t0 = time.monotonic()
+    konec = t0 + limit_s
+    casti = projekt / 'zpracovani' / dataset / 'casti'
+    vystupy = {'ocr': projekt / f'{dataset}_ocr', 'metadata': projekt / f'{dataset}_metadata'}
+    obsah: dict = {}
+
+    def hotove(krok: str, rels: list) -> list:
+        vysledek = []
+        for r in rels:
+            zaznam = PurePosixPath(zaznam_md(r))
+            adresar = vystupy[krok] / str(zaznam.parent)
+            if adresar not in obsah:
+                try:
+                    obsah[adresar] = frozenset(os.listdir(adresar))
+                except OSError:
+                    obsah[adresar] = frozenset()
+            if zaznam.name in obsah[adresar]:
+                vysledek.append(r)
+        return vysledek
+
+    s = dict.fromkeys(('casti', 'casti_hotovo', 'casti_jen_ocr', 'casti_rozpracovano', 'casti_ceka', 'casti_chyba',
+                       'casti_bez_stranek', 'pdf', 'stranky', 'ocr_pdf', 'ocr_stranky', 'metadata_pdf',
+                       'metadata_stranky'), 0)
+    neuplne = False
+    for txt in sorted(casti.glob('cast-*.txt')) if casti.is_dir() else []:
+        if time.monotonic() >= konec:
+            neuplne = True
+            break
+        stem = txt.stem
+        rels = [r for r in txt.read_text().splitlines() if r]
+        stranky = nacti_stranky(txt.with_suffix('.stranky'))
+        if not txt.with_suffix('.stranky').exists():
+            s['casti_bez_stranek'] += 1
+        ma = {z: (casti / f'{stem}.{z}').exists() for z in ('ocr-hotovo', 'metadata-hotovo', 'chyba')}
+        s['casti'] += 1
+        if ma['metadata-hotovo']:
+            s['casti_hotovo'] += 1
+        elif ma['chyba']:
+            s['casti_chyba'] += 1
+        elif (casti / f'{stem}.zabrano').exists():
+            s['casti_rozpracovano'] += 1
+        elif ma['ocr-hotovo']:
+            s['casti_jen_ocr'] += 1
+        else:
+            s['casti_ceka'] += 1
+        s['pdf'] += len(rels)
+        s['stranky'] += sum(stranky.values())
+        ocr = rels if ma['ocr-hotovo'] or ma['metadata-hotovo'] else hotove('ocr', rels)
+        meta = rels if ma['metadata-hotovo'] else hotove('metadata', rels) if ma['ocr-hotovo'] else []
+        for krok, h in (('ocr', ocr), ('metadata', meta)):
+            s[f'{krok}_pdf'] += len(h)
+            s[f'{krok}_stranky'] += sum(stranky.get(r, 0) for r in h)
+    return {'dataset': dataset, 'cas': time.time(), 'trvani_s': round(time.monotonic() - t0, 1), 'neuplne': neuplne,
+            **s}
+
+
+def nacti_prehled(projekt: Path, dataset: str):
+    """Poslední zapsaný přehled (P/zpracovani/D/prehled.json), None když chybí nebo je poškozený."""
+    try:
+        p = json.loads((projekt / 'zpracovani' / dataset / 'prehled.json').read_text())
+    except (OSError, ValueError):
+        return None
+    return p if isinstance(p, dict) and isinstance(p.get('cas'), (int, float)) else None
+
+
+def zapis_prehled(projekt: Path, dataset: str, limit_s: float = LIMIT_PREHLEDU_S):
+    """Spočítá a zapíše přehled; None, když ho právě počítá jiný klient (zámek prehled.pocita, mkdir
+    je atomický i na NFS; zámek starší než ZAMEK_PREHLEDU_S patří spadlému klientovi a převezme se)."""
+    prac = projekt / 'zpracovani' / dataset
+    zamek = prac / 'prehled.pocita'
+    try:
+        zamek.mkdir()
+    except FileExistsError:
+        try:
+            if time.time() - zamek.stat().st_mtime < ZAMEK_PREHLEDU_S:
+                return None
+            zamek.rename(prac / f'prehled.pocita.stary-{int(time.time())}-{os.getpid()}')
+            zamek.mkdir()
+        except OSError:
+            return None
+        for stary in prac.glob('prehled.pocita.stary-*'):
+            shutil.rmtree(stary, ignore_errors=True)
+    try:
+        p = prehled(projekt, dataset, limit_s)
+        _zapis(prac / 'prehled.json', json.dumps(p, ensure_ascii=False, indent=1))
+        return p
+    finally:
+        shutil.rmtree(zamek, ignore_errors=True)
+
+
+def prehled_text(p: dict) -> str:
+    def podil(a, b):
+        return f'{a} z {b} ({a / b:.1%})' if b else f'{a} z {b}'
+    return (f"{p['dataset']}: části {p['casti']} (hotovo {p['casti_hotovo']}, jen OCR {p['casti_jen_ocr']}, "
+            f"rozpracováno {p['casti_rozpracovano']}, čeká {p['casti_ceka']}, chyba {p['casti_chyba']}, "
+            f"bez počtu stránek {p['casti_bez_stranek']}); OCR dokumentů {podil(p['ocr_pdf'], p['pdf'])}, "
+            f"stránek {podil(p['ocr_stranky'], p['stranky'])}; metadata dokumentů {podil(p['metadata_pdf'], p['pdf'])}; "
+            f"výpočet {p['trvani_s']} s{' NEÚPLNÝ' if p['neuplne'] else ''}")
+
+
 class Beh:
     """Jedna zabraná část ve vlastním vlákně: rozpočet souběhu a procesy právě běžícího kroku."""
 
@@ -282,7 +411,8 @@ class Klient:
                  rezerva_s: float = REZERVA_S, min_zbyva_s: float = MIN_ZBYVA_S, hlaseni_s: float = HLASENI_S,
                  cekani_na_ukonceni_s: float = CEKANI_NA_UKONCENI_S,
                  cekani_pri_pretizeni_s: float = CEKANI_PRI_PRETIZENI_S,
-                 max_casti: int = MAX_CASTI, kontrola_s: float = KONTROLA_S, hlaseni_url=None):
+                 max_casti: int = MAX_CASTI, kontrola_s: float = KONTROLA_S, hlaseni_url=None,
+                 prehled_s: float = PREHLED_S):
         self.vstup, self.ocr, self.meta = projekt / dataset, projekt / f'{dataset}_ocr', projekt / f'{dataset}_metadata'
         prac = projekt / 'zpracovani' / dataset
         self.casti, self.logy, self.stav_soubor = prac / 'casti', prac / 'logy', prac / 'stav' / f'{uloha or "mistni"}.json'
@@ -305,6 +435,9 @@ class Klient:
         self._zamek = threading.Lock()
         self._zmena = threading.Event()
         self._sledovane: list = []   # Sledovani všech procesů archivatoria v tomto běhu (stránky v hlášení)
+        self.projekt, self.prehled_s = projekt, prehled_s
+        self._prehled_vlakno = None
+        self._prehled_poslany = (None, -math.inf)   # (cas přehledu, monotonic odeslání)
 
     def zbyva(self) -> float:
         return self.konec - time.time()
@@ -387,18 +520,15 @@ class Klient:
         _zapis(self.stav_soubor, json.dumps(zprava, ensure_ascii=False, indent=1))
         self._posli_hlaseni(zprava)
 
-    def _posli_hlaseni(self, zprava: dict) -> None:
-        """Hlášení na llm-proxy (POST …/v1/archiv/hlaseni); výpadek klienta nezastaví, jen řádek do stderr."""
+    def _posli_hlaseni(self, zprava: dict, url=None) -> None:
+        """Hlášení na llm-proxy (POST …/v1/archiv/hlaseni, s url přehled); výpadek klienta nezastaví,
+        jen řádek do stderr."""
         if not self.hlaseni_url:
             return
         try:
             if self._klic_text is None:
                 self._klic_text = self.klic.read_text().strip()
-            pozadavek = urllib.request.Request(
-                self.hlaseni_url, data=json.dumps(zprava, ensure_ascii=False).encode(), method='POST',
-                headers={'Authorization': f'Bearer {self._klic_text}', 'Content-Type': 'application/json'})
-            with urllib.request.urlopen(pozadavek, timeout=HLASENI_PROXY_TIMEOUT_S) as odpoved:
-                odpoved.read()
+            posli_json(url or self.hlaseni_url, self._klic_text, zprava)
             self._hlaseni_chyba = None
         except (OSError, ValueError) as e:
             ted = time.time()
@@ -410,8 +540,40 @@ class Klient:
         while not stop.wait(self.hlaseni_s):
             try:
                 self._hlas()
+                self._prehled()
             except OSError as e:
                 print(f'archiv: hlášení selhalo: {e}', file=sys.stderr, flush=True)
+
+    def _prehled(self) -> None:
+        """Přehled datasetu pro proxy: starší než prehled_s přepočítá na pozadí (jen jeden klient naráz),
+        nový pošle hned, stejný nejdřív po PREHLED_ZNOVU_S."""
+        if not self.hlaseni_url:
+            return
+        p = nacti_prehled(self.projekt, self.dataset)
+        if (p is None or time.time() - p['cas'] >= self.prehled_s) and \
+                (self._prehled_vlakno is None or not self._prehled_vlakno.is_alive()):
+            def pocitej():
+                try:
+                    novy = zapis_prehled(self.projekt, self.dataset)
+                except OSError as e:
+                    print(f'archiv: přehled datasetu selhal: {e}', file=sys.stderr, flush=True)
+                    return
+                if novy is not None:
+                    self._posli_prehled(novy)
+            self._prehled_vlakno = threading.Thread(target=pocitej, daemon=True)
+            self._prehled_vlakno.start()
+        if p is not None:
+            self._posli_prehled(p)
+
+    def _posli_prehled(self, p: dict) -> None:
+        with self._zamek:
+            cas, kdy = self._prehled_poslany
+            if p['cas'] == cas and time.monotonic() - kdy < PREHLED_ZNOVU_S:
+                return
+            if cas is not None and p['cas'] < cas:
+                return
+            self._prehled_poslany = (p['cas'], time.monotonic())
+        self._posli_hlaseni(p, prehled_url(self.hlaseni_url))
 
     # --- jeden krok jedné části ---------------------------------------------------------
     def strom(self, krok: str, stem: str, rels: list, procesu: int) -> list:
@@ -691,7 +853,7 @@ def stav_text(s: dict) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog='archiv.py', description=__doc__.split('\n')[0])
     sub = ap.add_subparsers(dest='prikaz', required=True)
-    for jmeno in ('rozdel', 'klient', 'stav', 'stranky'):
+    for jmeno in ('rozdel', 'klient', 'stav', 'stranky', 'prehled'):
         p = sub.add_parser(jmeno)
         p.add_argument('--projekt', type=Path, required=True)
         p.add_argument('--dataset', required=True)
@@ -710,6 +872,9 @@ def main(argv=None) -> int:
             p.add_argument('--vlaken', type=int, default=8)
             p.add_argument('--pdfinfo', default='pdfinfo')
             p.add_argument('--prepsat', action='store_true')
+        if jmeno == 'prehled':
+            p.add_argument('--archiv-dir', type=Path, help='s klíčem llm_api_key: přehled pošle i na proxy')
+            p.add_argument('--url', default=URL)
     a = ap.parse_args(argv)
     if '/' in a.dataset or a.dataset in ('', '.', '..'):
         ap.error('dataset je jméno adresáře v projektu')
@@ -745,6 +910,17 @@ def main(argv=None) -> int:
                                       prepsat=a.prepsat)
             print(f"archiv: stránky spočítané u {len(souhrn)} částí, celkem {sum(s['stranek'] for s in souhrn)} "
                   f"stránek, neznámých PDF {sum(s['neznamych'] for s in souhrn)}", flush=True)
+        elif a.prikaz == 'prehled':
+            p = zapis_prehled(a.projekt, a.dataset)
+            if p is None:
+                raise Chyba('přehled právě počítá jiný klient (zpracovani/DATASET/prehled.pocita)')
+            print('archiv: ' + prehled_text(p), flush=True)
+            if a.archiv_dir is not None:
+                try:
+                    posli_json(prehled_url(hlaseni_url(a.url)), (a.archiv_dir / 'llm_api_key').read_text().strip(), p)
+                except (OSError, ValueError) as e:
+                    raise Chyba(f'odeslání přehledu na proxy selhalo: {e}') from None
+                print('archiv: přehled odeslán na proxy', flush=True)
         else:
             print(stav_text(stav(a.projekt, a.dataset)))
     except Chyba as e:

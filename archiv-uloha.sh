@@ -6,6 +6,7 @@
 #   rozdel    výpis a části datasetu (archiv.py rozdel)
 #   klient    zpracování částí (archiv.py klient), OCR do DATASET_ocr, metadata do DATASET_metadata
 #   stranky   stránky PDF částí (archiv.py stranky, ARCHIV_CASTI), klient je hlásí na /llm-stav/
+#   prehled   přehled datasetu (archiv.py prehled) do zpracovani/DATASET/prehled.json a na /llm-stav/
 # Řádky „OVERENI …“ shrnují kontroly. Výstup úlohy jde průběžně do Output_Path (-k oed).
 # Veřejná kopie: https://github.com/jsitera/smart-mirror-pbs (zdroj deploy/pbs/ v soukromém repu,
 # návrh docs/superpowers/specs/2026-12-18-archivatorium-pbs-design.md).
@@ -128,6 +129,8 @@ case $KROK in
     stranky) command -v pdfinfo > /dev/null || { echo "OVERENI pdfinfo CHYBI (archiv-odeslat.sh --priprava)"; exit 1; }
              "$(python_pro_rizeni)" "$ARCHIV_REPO/archiv.py" stranky --projekt "$PROJEKT" --dataset "${ARCHIV_DATASET:?}" \
                  --casti "${ARCHIV_CASTI:-}" --vlaken "${PBS_NCPUS:-8}" ;;
+    prehled) "$(python_pro_rizeni)" "$ARCHIV_REPO/archiv.py" prehled --projekt "$PROJEKT" --dataset "${ARCHIV_DATASET:?}" \
+                 --archiv-dir "$ARCHIV_DIR" --url "$URL" ;;
     *) echo "neznámý krok $KROK" >&2; exit 2 ;;
 esac
 echo "OVERENI konec $KROK"

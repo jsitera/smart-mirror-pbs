@@ -8,12 +8,15 @@
 #   archiv-odeslat.sh --rozdel DATASET [--zcu] [--nanecisto]
 #   archiv-odeslat.sh --klient DATASET [--pocet N] [--soubeh N] [--walltime H:MM:SS] [--zcu] [--nanecisto]
 #   archiv-odeslat.sh --stranky DATASET [--casti 1-20,25] [--walltime H:MM:SS] [--zcu] [--nanecisto]
+#   archiv-odeslat.sh --prehled DATASET [--zcu] [--nanecisto]
 #
 #   --priprava    prostředí v ARCHIV_DIR (kód, Python 3.12, závislosti ze zámku, tokenizer, poppler)
 #   --rozdel      výpis a části datasetu v zpracovani/DATASET/casti (existující nepřepíše)
 #   --klient      N stejných klientů (výchozí 1), walltime výchozí 24:00:00, s --zcu 72:00:00
 #   --stranky     stránky PDF do casti/cast-NNNN.stranky (pdfinfo, 8 vláken; klient je hlásí);
 #                 bez --casti všechny části, které je ještě nemají; walltime výchozí 4:00:00
+#   --prehled     přehled datasetu (dokumenty a stránky celkem a hotové) hned na /llm-stav/;
+#                 jinak ho jednou za 15 min spočítá běžící klient
 #   --soubeh N    dotazů rozpracovaných jedním klientem (výchozí 64, 2 procesy po N/2);
 #                 součet --soubeh všech klientů ≈ součet stropů karet při plné sestavě (L40/L40S 14,
 #                 H100 a RTX PRO 6000 32; dnes ~250, např. 5 klientů po 56); přebytek čeká ve frontě proxy
@@ -35,20 +38,20 @@ ZCU=
 NANECISTO=
 
 napoveda() {
-    sed -n '7,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '7,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     echo "archiv-odeslat.sh: $1" >&2
     exit 2
 }
 
 nastav_krok() {
-    [ -z "$KROK" ] || napoveda "jen jedna z voleb --priprava, --rozdel, --klient, --stranky"
+    [ -z "$KROK" ] || napoveda "jen jedna z voleb --priprava, --rozdel, --klient, --stranky, --prehled"
     KROK=$1
 }
 
 while [ $# -gt 0 ]; do
     case $1 in
         --priprava) nastav_krok priprava ;;
-        --rozdel|--klient|--stranky)
+        --rozdel|--klient|--stranky|--prehled)
             nastav_krok "${1#--}"
             [ $# -ge 2 ] || napoveda "chybí jméno datasetu u $1"
             DATASET=$2; shift ;;
@@ -63,7 +66,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-[ -n "$KROK" ] || napoveda "chybí --priprava, --rozdel, --klient nebo --stranky"
+[ -n "$KROK" ] || napoveda "chybí --priprava, --rozdel, --klient, --stranky nebo --prehled"
 if [ -n "$DATASET" ]; then
     [[ $DATASET =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || napoveda "dataset je jméno adresáře v projektu (bez /)"
 fi
@@ -87,6 +90,8 @@ case $KROK in
     klient) SELECT=1:ncpus=8:mem=24gb:scratch_local=10gb; VYCHOZI=24:00:00; [ -n "$ZCU" ] && VYCHOZI=72:00:00 ;;
     # stranky: pdfinfo po 8 vláknech, čeká hlavně na NFS
     stranky) SELECT=1:ncpus=8:mem=8gb:scratch_local=1gb; VYCHOZI=4:00:00 ;;
+    # prehled: čtení seznamů částí a adresářů výstupu (desítky sekund až minuty)
+    prehled) SELECT=1:ncpus=2:mem=4gb:scratch_local=1gb; VYCHOZI=1:00:00 ;;
 esac
 WALLTIME=${WALLTIME:-$VYCHOZI}
 [[ $WALLTIME =~ ^([0-9]+):([0-5][0-9]):([0-5][0-9])$ ]] || napoveda "walltime musí být H:MM:SS"
