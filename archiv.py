@@ -4,9 +4,10 @@
     archiv.py rozdel --projekt P --dataset D [--max-gib 2] [--max-pdf 3000]
     archiv.py klient --projekt P --dataset D --archiv-dir A --konec EPOCH [--soubeh-celkem 64 | --soubeh 32] [--procesu 2]
     archiv.py stav   --projekt P --dataset D
+    archiv.py stranky --projekt P --dataset D [--casti 1-20,25] [--vlaken 8] [--pdfinfo pdfinfo] [--prepsat]
 
 Vstup P/D, výstupy P/D_ocr a P/D_metadata (zadání autora), pracovní adresář P/zpracovani/D:
-casti/cast-NNNN.txt (relativní cesty PDF), značky cast-NNNN.{ocr-hotovo,metadata-hotovo,pokusy,chyba},
+casti/cast-NNNN.txt (relativní cesty PDF), cast-NNNN.stranky (stránky PDF, archiv.py stranky), značky cast-NNNN.{ocr-hotovo,metadata-hotovo,pokusy,chyba},
 zabrání cast-NNNN.zabrano/ (mkdir je atomický i na NFS), stav/<úloha>.json, logy/.
 Klient drží nejvýš 2 části naráz: na konci části (volno ≥ 1/4 souběhu) zabere další s volným souběhem.
 Hlášení jde i na llm-proxy (POST …/v1/archiv/hlaseni, sekce Klienti na /llm-stav/).
@@ -57,6 +58,9 @@ MAX_CASTI = 2
 KONTROLA_S = 30
 # Archivatorium (OCR) zapíše po každém dokončeném PDF (úspěch, chyba i zastavení) tento řádek.
 ZNACKA_DOKUMENTU = b'OCR cumulative timing:'
+# ... a po každé rozpoznané stránce tento (počet stránek klienta v hlášení, tempo na /llm-stav/).
+ZNACKA_STRANKY = b'characters of OCR text from model'
+PDFINFO_TIMEOUT_S = 120
 HLASENI_PROXY_TIMEOUT_S = 5
 HLASENI_CHYBA_ZNOVU_S = 600
 
@@ -83,22 +87,100 @@ def soubeh_dalsi_casti(rozpocet: int, vyuziti: list, max_casti: int) -> int:
 
 
 class Sledovani:
-    """Počet dokumentů dokončených procesem archivatoria podle jeho logu; čte jen přírůstky po celých řádcích."""
+    """Dokončené dokumenty a rozpoznané stránky procesu archivatoria podle jeho logu; čte jen přírůstky
+    po celých řádcích (volá ho hlavní vlákno i hlášení, proto zámek)."""
 
     def __init__(self, log: Path):
-        self.log, self.pozice, self.pocet = log, 0, 0
+        self.log, self.pozice, self.pocet, self.stranek = log, 0, 0, 0
+        self._zamek = threading.Lock()
+
+    def _obnov(self) -> None:
+        with self._zamek:
+            try:
+                with open(self.log, 'rb') as f:
+                    f.seek(self.pozice)
+                    data = f.read()
+            except OSError:
+                return
+            konec = data.rfind(b'\n') + 1
+            self.pocet += data[:konec].count(ZNACKA_DOKUMENTU)
+            self.stranek += data[:konec].count(ZNACKA_STRANKY)
+            self.pozice += konec
 
     def dokonceno(self) -> int:
-        try:
-            with open(self.log, 'rb') as f:
-                f.seek(self.pozice)
-                data = f.read()
-        except OSError:
-            return self.pocet
-        konec = data.rfind(b'\n') + 1
-        self.pocet += data[:konec].count(ZNACKA_DOKUMENTU)
-        self.pozice += konec
+        self._obnov()
         return self.pocet
+
+    def rozpoznano_stranek(self) -> int:
+        self._obnov()
+        return self.stranek
+
+
+def stranky_pdf(pdfinfo: str, pdf: Path):
+    """Počet stránek PDF z pdfinfo (poppler), None když ho nejde zjistit."""
+    try:
+        r = subprocess.run([pdfinfo, str(pdf)], capture_output=True, text=True, errors='replace',
+                           timeout=PDFINFO_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    for radek in r.stdout.splitlines():
+        klic, _, hodnota = radek.partition(':')
+        if klic.strip() == 'Pages' and hodnota.strip().isdigit():
+            return int(hodnota.strip())
+    return None
+
+
+def vyber_casti(text: str):
+    """'1-20,25' → {'cast-0001', …}; prázdné → None (všechny)."""
+    if not text:
+        return None
+    casti = set()
+    for kus in text.split(','):
+        od, _, do = kus.partition('-')
+        if not od.isdigit() or (do and not do.isdigit()) or int(od) < 1 or (do and int(do) < int(od)):
+            raise ValueError(f'části: {text!r} (např. 1-20,25)')
+        casti.update(f'cast-{i:04d}' for i in range(int(od), int(do or od) + 1))
+    return casti
+
+
+def nacti_stranky(soubor: Path) -> dict:
+    """cast-NNNN.stranky → {relativní cesta PDF: stránek} (neznámé vynechá); bez souboru {}."""
+    try:
+        radky = soubor.read_text().splitlines()
+    except OSError:
+        return {}
+    vysledek = {}
+    for radek in radky:
+        pocet, _, rel = radek.partition('\t')
+        if rel and pocet.isdigit():
+            vysledek[rel] = int(pocet)
+    return vysledek
+
+
+def spocitej_stranky(projekt: Path, dataset: str, *, pdfinfo: str = 'pdfinfo', vlaken: int = 8,
+                     casti=None, prepsat: bool = False) -> list:
+    """Pro části bez cast-NNNN.stranky (s prepsat i pro ostatní) spočítá stránky PDF a zapíše je
+    (řádky „stránek<TAB>cesta“, -1 neznámé). Vrátí souhrn zpracovaných částí."""
+    from concurrent.futures import ThreadPoolExecutor
+    adresar = projekt / 'zpracovani' / dataset / 'casti'
+    souhrn = []
+    for txt in sorted(adresar.glob('cast-*.txt')):
+        cil = txt.with_suffix('.stranky')
+        if (casti is not None and txt.stem not in casti) or (cil.exists() and not prepsat):
+            continue
+        t0 = time.monotonic()
+        rels = [r for r in txt.read_text().splitlines() if r]
+        with ThreadPoolExecutor(max_workers=max(1, vlaken)) as ex:
+            pocty = list(ex.map(lambda r: stranky_pdf(pdfinfo, projekt / dataset / r), rels))
+        _zapis(cil, ''.join(f'{-1 if n is None else n}\t{r}\n' for r, n in zip(rels, pocty)))
+        s = {'cast': txt.stem, 'pdf': len(rels), 'stranek': sum(n for n in pocty if n is not None),
+             'neznamych': sum(n is None for n in pocty), 'trvani_s': round(time.monotonic() - t0, 1)}
+        print(f"archiv: {s['cast']}: {s['pdf']} PDF, {s['stranek']} stránek, neznámých {s['neznamych']}, "
+              f"{s['trvani_s']} s", flush=True)
+        souhrn.append(s)
+    return souhrn
 
 
 class Beh:
@@ -222,6 +304,7 @@ class Klient:
         self.prace: dict = {}        # část → {cast, krok, rels, zabor, soubeh}, v pořadí zabrání
         self._zamek = threading.Lock()
         self._zmena = threading.Event()
+        self._sledovane: list = []   # Sledovani všech procesů archivatoria v tomto běhu (stránky v hlášení)
 
     def zbyva(self) -> float:
         return self.konec - time.time()
@@ -266,8 +349,19 @@ class Klient:
 
     # --- hlášení ------------------------------------------------------------------------
     def _hotovo_vystupu(self, krok: str, rels: list) -> int:
+        return len(self._hotove_rels(krok, rels))
+
+    def _hotove_rels(self, krok: str, rels: list) -> list:
         out = self.ocr if krok == 'ocr' else self.meta
-        return sum((out / zaznam_md(r)).exists() for r in rels)
+        return [r for r in rels if (out / zaznam_md(r)).exists()]
+
+    def _polozka_hlaseni(self, p: dict) -> dict:
+        hotove = self._hotove_rels(p['krok'], p['rels']) if p['krok'] else []
+        mapa = p.get('stranky') or {}
+        return {'cast': p['cast'], 'krok': p['krok'], 'pdf': len(p['rels']), 'hotovo': len(hotove),
+                'soubeh': p['soubeh'],
+                'stranky': sum(mapa.values()) if mapa else None,
+                'stranky_hotovo': sum(mapa.get(r, 0) for r in hotove) if mapa else None}
 
     def _hlas(self, stav: str = 'bezi', duvod: str = '') -> None:
         with self._zamek:
@@ -278,14 +372,15 @@ class Klient:
                 (p['zabor'] / 'hlaseni').touch()
             except OSError:
                 pass
-        polozky = [{'cast': p['cast'], 'krok': p['krok'], 'pdf': len(p['rels']),
-                    'hotovo': self._hotovo_vystupu(p['krok'], p['rels']) if p['krok'] else 0,
-                    'soubeh': p['soubeh']} for p in prace]
+        polozky = [self._polozka_hlaseni(p) for p in prace]
+        with self._zamek:
+            sledovane = list(self._sledovane)
+        stranky_ocr = sum(s.rozpoznano_stranek() for s in sledovane)
         prvni = polozky[0] if polozky else {'cast': None, 'krok': None, 'pdf': 0, 'hotovo': 0}
         zprava = {
             'uloha': self.uloha, 'uzel': self.uzel, 'dataset': self.dataset, 'stav': stav, 'duvod': duvod,
             'start': self.start, 'konec_walltime': self.konec, 'hlaseni': time.time(),
-            'soubeh': self.soubeh * self.procesu, 'procesu': self.procesu,
+            'soubeh': self.soubeh * self.procesu, 'procesu': self.procesu, 'stranky_ocr': stranky_ocr,
             # první (nejstarší) část i nahoře: starší `archiv.py stav` a čtení přes MCP
             'cast': prvni['cast'], 'krok': prvni['krok'], 'pdf': prvni['pdf'], 'hotovo': prvni['hotovo'],
             'prace': polozky, 'hotove_casti': hotove, 'neuspesne_casti': neuspesne, 'pretizeni': self.pretizeni}
@@ -368,8 +463,9 @@ class Klient:
             procesy.append((subprocess.Popen(self._argumenty(krok, strom, na_proces), stdout=f,
                                              stderr=subprocess.STDOUT, env=env, start_new_session=True), f, log))
             sledovane.append((procesy[-1][0], Sledovani(log), kus, na_proces))
-        if beh is not None:
-            with self._zamek:   # najednou: do té doby se počítá celý rozpočet části
+        with self._zamek:
+            self._sledovane.extend(s for _, s, _, _ in sledovane)
+            if beh is not None:   # najednou: do té doby se počítá celý rozpočet části
                 beh.krok, beh.procesy = krok, sledovane
         try:
             return self._dokonci_krok(krok, stem, rels, procesy, lhuta)
@@ -419,13 +515,15 @@ class Klient:
         stem = txt.stem
         rels = [r for r in txt.read_text().splitlines() if r]
         soubeh = beh.soubeh if beh is not None else self.soubeh * self.procesu
+        stranky = nacti_stranky(txt.with_suffix('.stranky'))
         for krok in ('ocr', 'metadata'):
             if (self.casti / f'{stem}.{krok}-hotovo').exists():
                 continue
             if self.zbyva() < self.min_zbyva_s:
                 return 'cas'
             with self._zamek:
-                self.prace[stem] = {'cast': stem, 'krok': krok, 'rels': rels, 'zabor': zabor, 'soubeh': soubeh}
+                self.prace[stem] = {'cast': stem, 'krok': krok, 'rels': rels, 'zabor': zabor, 'soubeh': soubeh,
+                                    'stranky': stranky}
             self._hlas()
             t0 = time.time()
             bez_pokroku = 0
@@ -593,7 +691,7 @@ def stav_text(s: dict) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog='archiv.py', description=__doc__.split('\n')[0])
     sub = ap.add_subparsers(dest='prikaz', required=True)
-    for jmeno in ('rozdel', 'klient', 'stav'):
+    for jmeno in ('rozdel', 'klient', 'stav', 'stranky'):
         p = sub.add_parser(jmeno)
         p.add_argument('--projekt', type=Path, required=True)
         p.add_argument('--dataset', required=True)
@@ -607,6 +705,11 @@ def main(argv=None) -> int:
             p.add_argument('--soubeh', type=int, default=32, help='souběh na proces archivatoria')
             p.add_argument('--soubeh-celkem', type=int, help='celkový souběh klienta (dělí se mezi procesy)')
             p.add_argument('--procesu', type=int, default=2)
+        if jmeno == 'stranky':
+            p.add_argument('--casti', default='', help='např. 1-20,25 (výchozí všechny bez .stranky)')
+            p.add_argument('--vlaken', type=int, default=8)
+            p.add_argument('--pdfinfo', default='pdfinfo')
+            p.add_argument('--prepsat', action='store_true')
     a = ap.parse_args(argv)
     if '/' in a.dataset or a.dataset in ('', '.', '..'):
         ap.error('dataset je jméno adresáře v projektu')
@@ -633,6 +736,15 @@ def main(argv=None) -> int:
                        scratch=scratch, procesu=a.procesu,
                        soubeh=soubeh_na_proces(a.soubeh_celkem, a.procesu) if a.soubeh_celkem else a.soubeh)
             print('archiv: ' + json.dumps(k.bez(), ensure_ascii=False), flush=True)
+        elif a.prikaz == 'stranky':
+            try:
+                casti = vyber_casti(a.casti)
+            except ValueError as e:
+                raise Chyba(str(e)) from None
+            souhrn = spocitej_stranky(a.projekt, a.dataset, pdfinfo=a.pdfinfo, vlaken=a.vlaken, casti=casti,
+                                      prepsat=a.prepsat)
+            print(f"archiv: stránky spočítané u {len(souhrn)} částí, celkem {sum(s['stranek'] for s in souhrn)} "
+                  f"stránek, neznámých PDF {sum(s['neznamych'] for s in souhrn)}", flush=True)
         else:
             print(stav_text(stav(a.projekt, a.dataset)))
     except Chyba as e:

@@ -5,6 +5,7 @@
 #             Python 3.12 a závislosti ze zámku uv.lock (uv), tokenizer, poppler, ověření
 #   rozdel    výpis a části datasetu (archiv.py rozdel)
 #   klient    zpracování částí (archiv.py klient), OCR do DATASET_ocr, metadata do DATASET_metadata
+#   stranky   stránky PDF částí (archiv.py stranky, ARCHIV_CASTI), klient je hlásí na /llm-stav/
 # Řádky „OVERENI …“ shrnují kontroly. Výstup úlohy jde průběžně do Output_Path (-k oed).
 # Veřejná kopie: https://github.com/jsitera/smart-mirror-pbs (zdroj deploy/pbs/ v soukromém repu,
 # návrh docs/superpowers/specs/2026-12-18-archivatorium-pbs-design.md).
@@ -124,6 +125,9 @@ case $KROK in
     rozdel) "$(python_pro_rizeni)" "$ARCHIV_REPO/archiv.py" rozdel --projekt "$PROJEKT" --dataset "${ARCHIV_DATASET:?}"
             "$(python_pro_rizeni)" "$ARCHIV_REPO/archiv.py" stav --projekt "$PROJEKT" --dataset "$ARCHIV_DATASET" ;;
     klient) klient ;;
+    stranky) command -v pdfinfo > /dev/null || { echo "OVERENI pdfinfo CHYBI (archiv-odeslat.sh --priprava)"; exit 1; }
+             "$(python_pro_rizeni)" "$ARCHIV_REPO/archiv.py" stranky --projekt "$PROJEKT" --dataset "${ARCHIV_DATASET:?}" \
+                 --casti "${ARCHIV_CASTI:-}" --vlaken "${PBS_NCPUS:-8}" ;;
     *) echo "neznámý krok $KROK" >&2; exit 2 ;;
 esac
 echo "OVERENI konec $KROK"
