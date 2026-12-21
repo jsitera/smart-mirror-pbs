@@ -48,6 +48,50 @@ jmeno_socketu() {   # PBS_JOBID fqdn_uzlu jmeno_karty konec_epoch
     printf 'pbs__%s__%s__%s__%s.sock\n' "$uloha" "$uzel" "$karta" "$4"
 }
 
+# Walltime úlohy v sekundách z qstat (Resource_List.walltime, po qextend už nový); selže bez výstupu.
+walltime_z_qstat() {   # PBS_JOBID
+    local w h m s
+    w=$(timeout 60 qstat -f "$1" 2>/dev/null | sed -n 's/^ *Resource_List.walltime = //p' | head -1) || return 1
+    [[ $w =~ ^[0-9]+:[0-9]{2}:[0-9]{2}$ ]] || return 1
+    IFS=: read -r h m s <<< "$w"
+    echo $(( 10#$h * 3600 + 10#$m * 60 + 10#$s ))
+}
+
+# Smyčka tunelu na sulis163 se socketem daného jména (při výpadku znovu za 10 s).
+# PID smyčky i každého ssh jde do $TUNEL_PIDY (úklid).
+tunel_smycka() {   # jméno socketu
+    echo "$BASHPID" >> "$TUNEL_PIDY"
+    while true; do
+        "${TUNEL[@]}" -R "/sockety/$1:$VLLM_SOCK" "$TUNEL_CIL" &
+        echo "$!" >> "$TUNEL_PIDY"
+        wait "$!" || echo "$(date '+%F %T') tunel $1 skončil ($?), znovu za 10 s"
+        sleep 10
+    done
+}
+
+# Prodloužení walltime (qextend): jednou za KONTROLA_WALLTIME_S zjistí walltime z qstat; když je
+# konec pozdější, otevře další tunel se socketem s novým koncem a starou smyčku ukončí. Její ssh
+# dál slouží rozpracovaným dotazům (proxy z více socketů úlohy bere ten s nejpozdějším koncem
+# a starému nové dotazy nedává, proxy/pracovnici.py), jen se po výpadku už neobnoví.
+hlidej_walltime() {   # PID smyčky tunelu
+    local smycka=$1 konec=$KONEC w novy socket hlaseno=
+    while sleep "${KONTROLA_WALLTIME_S:-600}"; do
+        if ! w=$(walltime_z_qstat "$PBS_JOBID"); then
+            [ -n "$hlaseno" ] || echo "$(date '+%F %T') qstat na uzlu selhal, prodloužení walltime nepoznám (zkusím znovu)"
+            hlaseno=1
+            continue
+        fi
+        novy=$(( START + w ))
+        [ "$novy" -gt "$konec" ] || continue
+        konec=$novy
+        socket=$(jmeno_socketu "$PBS_JOBID" "$NODE" "${KARTA:-neznama}" "$konec")
+        echo "$(date '+%F %T') walltime prodloužen na $w s, konec $(date -d "@$konec" '+%F %T'), socket $socket"
+        tunel_smycka "$socket" &
+        kill "$smycka" 2>/dev/null || true
+        smycka=$!
+    done
+}
+
 if [ "${1:-}" = --jen-funkce ]; then
     # shellcheck disable=SC2317  # při spuštění (ne source) return selže a exit skončí
     return 0 2>/dev/null || exit 0
@@ -102,16 +146,16 @@ if [ -n "${PULL_ONLY:-}" ]; then
     exit 0
 fi
 
-# Konec walltime: proxy 15 min předem přestane posílat nové dotazy.
+# Konec walltime: proxy 15 min předem přestane posílat nové dotazy. Prodloužení (qextend)
+# zachytí hlidej_walltime jednou za KONTROLA_WALLTIME_S.
 if [ -n "${LLM_WALLTIME_S:-}" ]; then
     WALLTIME_S=$LLM_WALLTIME_S
 else
-    W=$(qstat -f "$PBS_JOBID" 2>/dev/null | sed -n 's/^ *Resource_List.walltime = //p')
-    [ -n "$W" ] || { echo "Neznám walltime (chybí LLM_WALLTIME_S i qstat)." >&2; exit 1; }
-    IFS=: read -r h m s <<< "$W"
-    WALLTIME_S=$(( 10#$h * 3600 + 10#$m * 60 + 10#$s ))
+    WALLTIME_S=$(walltime_z_qstat "$PBS_JOBID") \
+        || { echo "Neznám walltime (chybí LLM_WALLTIME_S i qstat)." >&2; exit 1; }
 fi
 KONEC=$(( START + WALLTIME_S ))
+KONTROLA_WALLTIME_S=${LLM_KONTROLA_WALLTIME_S:-600}
 KARTA=${LLM_KARTA:-$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)}
 SOCKET=$(jmeno_socketu "$PBS_JOBID" "$NODE" "${KARTA:-neznama}" "$KONEC")
 # Souběžné dotazy vLLM podle karty: velké (80–96 GB: H100, RTX PRO 6000) 64, ostatní 32
@@ -134,8 +178,8 @@ RUN=(singularity run --nv --cleanenv --env-file "$ENVFILE" --home "$SCRATCHDIR/h
 TUNEL=(ssh -N -i "$LLM_DIR/tunel_klic" -p "$TUNEL_PORT"
        -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3
        -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$LLM_REPO/llm-tunel-known_hosts"
-       -o AddressFamily=inet -o IdentitiesOnly=yes -o BatchMode=yes
-       -R "/sockety/$SOCKET:$VLLM_SOCK" "$TUNEL_CIL")
+       -o AddressFamily=inet -o IdentitiesOnly=yes -o BatchMode=yes)
+TUNEL_PIDY=$SOCKDIR/tunel.pids
 
 if [ -n "${NANECISTO:-}" ]; then
     echo "socket na sulis163: $SOCKET"
@@ -143,7 +187,7 @@ if [ -n "${NANECISTO:-}" ]; then
         echo "$v=${!v}"
     done
     echo "${RUN[*]}"
-    echo "${TUNEL[*]}"
+    echo "${TUNEL[*]} -R /sockety/$SOCKET:$VLLM_SOCK $TUNEL_CIL"
     exit 0
 fi
 
@@ -156,14 +200,13 @@ printf 'LLM_API_KEY=%s\n' "$(tr -d '\n' < "$LLM_DIR/pracovnik_klic")" > "$ENVFIL
 
 "${RUN[@]}" > "$LLM_DIR/vllm-$JOB.log" 2>&1 &
 VLLM_PID=$!
-TUNEL_PID=
+HLIDAC_PID=
 
 uklid() {
     trap - TERM INT
-    if [ -n "$TUNEL_PID" ]; then
-        pkill -P "$TUNEL_PID" ssh 2>/dev/null || true
-        kill "$TUNEL_PID" 2>/dev/null || true
-    fi
+    [ -z "$HLIDAC_PID" ] || kill "$HLIDAC_PID" 2>/dev/null || true
+    # smyčky tunelu a jejich ssh (i ssh starých smyček po prodloužení walltime)
+    [ ! -f "$TUNEL_PIDY" ] || xargs -r kill < "$TUNEL_PIDY" 2>/dev/null || true
     kill "$VLLM_PID" 2>/dev/null || true
     wait 2>/dev/null || true
 }
@@ -181,13 +224,10 @@ done
     || { echo "vLLM nenastartovalo do 45 min." >&2; uklid; exit 1; }
 echo "vLLM běží po $(( $(date +%s) - START )) s, otevírám tunel na sulis163."
 
-(
-    while true; do
-        "${TUNEL[@]}" || echo "$(date '+%F %T') tunel skončil ($?), znovu za 10 s"
-        sleep 10
-    done
-) &
-TUNEL_PID=$!
+: > "$TUNEL_PIDY"
+tunel_smycka "$SOCKET" &
+hlidej_walltime "$!" &
+HLIDAC_PID=$!
 
 set +e
 wait "$VLLM_PID"

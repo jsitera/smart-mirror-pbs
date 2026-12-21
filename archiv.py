@@ -9,6 +9,7 @@
 
 Vstup P/D, výstupy P/D_ocr a P/D_metadata (zadání autora), pracovní adresář P/zpracovani/D:
 casti/cast-NNNN.txt (relativní cesty PDF), cast-NNNN.stranky (stránky PDF, archiv.py stranky), značky cast-NNNN.{ocr-hotovo,metadata-hotovo,pokusy,chyba},
+cast-NNNN.{ocr,metadata}-vadne (dokumenty, které ani na třetí pokus neprošly, s důvodem; JSON po řádcích),
 zabrání cast-NNNN.zabrano/ (mkdir je atomický i na NFS), stav/<úloha>.json, logy/.
 Klient drží nejvýš 2 části naráz: na konci části (volno ≥ 1/4 souběhu) zabere další s volným souběhem.
 Hlášení jde i na llm-proxy (POST …/v1/archiv/hlaseni, sekce Klienti na /llm-stav/).
@@ -38,6 +39,9 @@ CEKANI_NA_UKONCENI_S = 720   # ... a 12 min na dokončení rozpracovaných strá
 MIN_ZBYVA_S = 1800       # krok se nezačne, když zbývá méně než 30 min
 HLASENI_S = 60
 MAX_POKUSU = 3
+# Po posledním pokusu část s nejvýš tímto podílem vadných dokumentů pokračuje bez nich (cast-NNNN.KROK-vadne);
+# jinak cast-NNNN.chyba. 20. 12. 2026 blokovalo 1–4 vadné PDF metadata tří částí po 1 500–3 000 dokumentech.
+MAX_VADNYCH_PODIL = 0.02
 MODEL = 'qwen3.8-27b'
 URL = 'https://smart-mirror.iotlab.zcu.cz/v1/'
 CHYBA_DOKUMENTU = 'Error processing '
@@ -234,7 +238,7 @@ def prehled(projekt: Path, dataset: str, limit_s: float = LIMIT_PREHLEDU_S) -> d
 
     s = dict.fromkeys(('casti', 'casti_hotovo', 'casti_jen_ocr', 'casti_rozpracovano', 'casti_ceka', 'casti_chyba',
                        'casti_bez_stranek', 'pdf', 'stranky', 'ocr_pdf', 'ocr_stranky', 'metadata_pdf',
-                       'metadata_stranky'), 0)
+                       'metadata_stranky', 'vadne_pdf'), 0)
     neuplne = False
     for txt in sorted(casti.glob('cast-*.txt')) if casti.is_dir() else []:
         if time.monotonic() >= konec:
@@ -259,8 +263,13 @@ def prehled(projekt: Path, dataset: str, limit_s: float = LIMIT_PREHLEDU_S) -> d
             s['casti_ceka'] += 1
         s['pdf'] += len(rels)
         s['stranky'] += sum(stranky.values())
-        ocr = rels if ma['ocr-hotovo'] or ma['metadata-hotovo'] else hotove('ocr', rels)
-        meta = rels if ma['metadata-hotovo'] else hotove('metadata', rels) if ma['ocr-hotovo'] else []
+        vadne_ocr = nacti_vadne(casti / f'{stem}.ocr-vadne')
+        vadne_meta = vadne_ocr.keys() | nacti_vadne(casti / f'{stem}.metadata-vadne').keys()
+        s['vadne_pdf'] += len(vadne_meta)
+        ocr = [r for r in rels if r not in vadne_ocr] if ma['ocr-hotovo'] or ma['metadata-hotovo'] \
+            else hotove('ocr', rels)
+        meta = [r for r in rels if r not in vadne_meta] if ma['metadata-hotovo'] \
+            else hotove('metadata', rels) if ma['ocr-hotovo'] else []
         for krok, h in (('ocr', ocr), ('metadata', meta)):
             s[f'{krok}_pdf'] += len(h)
             s[f'{krok}_stranky'] += sum(stranky.get(r, 0) for r in h)
@@ -309,7 +318,7 @@ def prehled_text(p: dict) -> str:
             f"rozpracováno {p['casti_rozpracovano']}, čeká {p['casti_ceka']}, chyba {p['casti_chyba']}, "
             f"bez počtu stránek {p['casti_bez_stranek']}); OCR dokumentů {podil(p['ocr_pdf'], p['pdf'])}, "
             f"stránek {podil(p['ocr_stranky'], p['stranky'])}; metadata dokumentů {podil(p['metadata_pdf'], p['pdf'])}; "
-            f"výpočet {p['trvani_s']} s{' NEÚPLNÝ' if p['neuplne'] else ''}")
+            f"vadných dokumentů {p.get('vadne_pdf', 0)}; výpočet {p['trvani_s']} s{' NEÚPLNÝ' if p['neuplne'] else ''}")
 
 
 class Beh:
@@ -328,6 +337,38 @@ def chyby_dokumentu(text: str) -> tuple:
     """(chyb dokumentů celkem, z toho přetížení proxy) z logu archivatoria."""
     radky = [r for r in text.splitlines() if CHYBA_DOKUMENTU in r]
     return len(radky), sum(je_pretizeni(r) for r in radky)
+
+
+def vadne_dokumenty(text: str, rels: list, krok: str) -> dict:
+    """rel → důvod: dokumenty s „Error processing <cesta>: <důvod>“ v logu archivatoria, mimo přetížení proxy
+    (to není vada dokumentu). Cesta v logu je ve stromu kroku (…/cast-NNNN-KROK/i/<záznam>); u metadat je
+    záznamem .md (zaznam_md)."""
+    radky = [r.split(CHYBA_DOKUMENTU, 1)[1] for r in text.splitlines()
+             if CHYBA_DOKUMENTU in r and not je_pretizeni(r)]
+    vadne = {}
+    for rel in rels:
+        klic = (rel if krok == 'ocr' else zaznam_md(rel)) + ': '
+        for r in radky:
+            i = r.find(klic)
+            if i >= 0 and (i == 0 or r[i - 1] == '/'):
+                vadne[rel] = r[i + len(klic):].strip()[:500]
+                break
+    return vadne
+
+
+def nacti_vadne(cesta: Path) -> dict:
+    """cast-NNNN.KROK-vadne: rel → důvod (chybějící nebo poškozený soubor → prázdné)."""
+    vysledek = {}
+    try:
+        for radek in cesta.read_text().splitlines():
+            try:
+                d = json.loads(radek)
+                vysledek[d['rel']] = d.get('duvod', '')
+            except (ValueError, KeyError, TypeError):
+                continue
+    except OSError:
+        pass
+    return vysledek
 
 
 def soubeh_na_proces(celkem: int, procesu: int) -> int:
@@ -412,7 +453,7 @@ class Klient:
                  cekani_na_ukonceni_s: float = CEKANI_NA_UKONCENI_S,
                  cekani_pri_pretizeni_s: float = CEKANI_PRI_PRETIZENI_S,
                  max_casti: int = MAX_CASTI, kontrola_s: float = KONTROLA_S, hlaseni_url=None,
-                 prehled_s: float = PREHLED_S):
+                 prehled_s: float = PREHLED_S, vadnych_podil: float = MAX_VADNYCH_PODIL):
         self.vstup, self.ocr, self.meta = projekt / dataset, projekt / f'{dataset}_ocr', projekt / f'{dataset}_metadata'
         prac = projekt / 'zpracovani' / dataset
         self.casti, self.logy, self.stav_soubor = prac / 'casti', prac / 'logy', prac / 'stav' / f'{uloha or "mistni"}.json'
@@ -424,6 +465,8 @@ class Klient:
         self.pretizeni = 0
         self.dataset = dataset
         self.max_casti, self.kontrola_s = max_casti, kontrola_s
+        self.vadnych_podil = vadnych_podil
+        self._vadne: dict = {}       # (část, krok) → (popis chyb dokumentů, jen vadné?) posledního běhu kroku
         # None: z url (produkce), '': hlášení na proxy vypnuté (testy)
         self.hlaseni_url = hlaseni_url_z(url) if hlaseni_url is None else hlaseni_url
         self._klic_text = None
@@ -473,12 +516,26 @@ class Klient:
         for txt in sorted(self.casti.glob('cast-*.txt')):
             stem = txt.stem
             if stem in self.neuspesne or (self.casti / f'{stem}.metadata-hotovo').exists() \
-                    or (self.casti / f'{stem}.chyba').exists():
+                    or self._konecna_chyba(stem):
                 continue
             zabor = self._zaber(stem)
             if zabor is not None:
                 return txt, zabor
         return None
+
+    def _konecna_chyba(self, stem: str) -> bool:
+        """Část s .chyba se už nezkouší. Výjimka: .chyba starší verze (bez počtu vadných, před pravidlem
+        MAX_VADNYCH_PODIL) dostane ještě jeden pokus, ať se na ni pravidlo použije."""
+        try:
+            text = (self.casti / f'{stem}.chyba').read_text()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        try:
+            return 'vadnych' in json.loads(text)
+        except (ValueError, TypeError):
+            return True
 
     # --- hlášení ------------------------------------------------------------------------
     def _hotovo_vystupu(self, krok: str, rels: list) -> int:
@@ -663,10 +720,21 @@ class Klient:
             return 'cas'
         kody = [p.returncode for p, _, _ in procesy]
         chyb = pretizeni = 0
+        texty = []
         for _, _, log in procesy:
-            c, pr = chyby_dokumentu(log.read_text(errors='replace'))
+            texty.append(log.read_text(errors='replace'))
+            c, pr = chyby_dokumentu(texty[-1])
             chyb, pretizeni = chyb + c, pretizeni + pr
-        chybi = len(rels) - self._hotovo_vystupu(krok, rels)
+        hotove = set(self._hotove_rels(krok, rels))
+        chybi = len(rels) - len(hotove)
+        # Jen vadné dokumenty: všechny procesy doběhly s 0 a každý chybějící výstup má v logu skutečnou chybu
+        # (ne přetížení). Jinak můžou chybět i nezpracované nebo přetížením odmítnuté dobré dokumenty.
+        vadne = vadne_dokumenty('\n'.join(texty), rels, krok)
+        chybejici = [r for r in rels if r not in hotove]
+        jen_vadne = bool(vadne) and all(k == 0 for k in kody) and all(r in vadne for r in chybejici)
+        popis = {**vadne, **{r: 'chybí výstup' for r in chybejici if r not in vadne}}
+        with self._zamek:
+            self._vadne[(stem, krok)] = (popis, jen_vadne)
         print(f'archiv: {stem} {krok}: kódy {kody}, chyb dokumentů {chyb} (přetížení {pretizeni}), '
               f'chybí výstupů {chybi}', flush=True)
         if chyb and chyb == pretizeni:
@@ -678,7 +746,11 @@ class Klient:
         rels = [r for r in txt.read_text().splitlines() if r]
         soubeh = beh.soubeh if beh is not None else self.soubeh * self.procesu
         stranky = nacti_stranky(txt.with_suffix('.stranky'))
+        vsechny = rels
         for krok in ('ocr', 'metadata'):
+            # metadata jen dokumentů, jejichž OCR prošlo (vadné z OCR vynechat)
+            rels = [r for r in vsechny if r not in nacti_vadne(self.casti / f'{stem}.ocr-vadne')] \
+                if krok == 'metadata' else vsechny
             if (self.casti / f'{stem}.{krok}-hotovo').exists():
                 continue
             if self.zbyva() < self.min_zbyva_s:
@@ -711,13 +783,30 @@ class Klient:
                 with open(self.casti / f'{stem}.pokusy', 'a') as f:
                     f.write(f'{time.time():.0f} {self.uloha} {krok}\n')
                 pokusu = len((self.casti / f'{stem}.pokusy').read_text().splitlines())
-                if pokusu >= MAX_POKUSU:
-                    _zapis(self.casti / f'{stem}.chyba', json.dumps({'krok': krok, 'pokusu': pokusu, 'uloha': self.uloha}))
                 with self._zamek:
-                    self.neuspesne.append(stem)
-                return 'chyba'
+                    vadne, jen_vadne = self._vadne.pop((stem, krok), ({}, False))
+                if pokusu < MAX_POKUSU:
+                    with self._zamek:
+                        self.neuspesne.append(stem)
+                    return 'chyba'
+                if not jen_vadne or len(vadne) > len(rels) * self.vadnych_podil:
+                    _zapis(self.casti / f'{stem}.chyba', json.dumps(
+                        {'krok': krok, 'pokusu': pokusu, 'uloha': self.uloha, 'vadnych': len(vadne),
+                         'vadne': dict(list(vadne.items())[:20])}, ensure_ascii=False))
+                    with self._zamek:
+                        self.neuspesne.append(stem)
+                    return 'chyba'
+                _zapis(self.casti / f'{stem}.{krok}-vadne', ''.join(
+                    json.dumps({'rel': r, 'duvod': d}, ensure_ascii=False) + '\n' for r, d in vadne.items()))
+                print(f'archiv: {stem} {krok}: po {pokusu} pokusech pokračuje bez {len(vadne)} vadných '
+                      f'z {len(rels)} dokumentů ({stem}.{krok}-vadne)', flush=True)
             _zapis(self.casti / f'{stem}.{krok}-hotovo', json.dumps(
-                {'uloha': self.uloha, 'uzel': self.uzel, 'trvani_s': round(time.time() - t0), 'pdf': len(rels)}))
+                {'uloha': self.uloha, 'uzel': self.uzel, 'trvani_s': round(time.time() - t0), 'pdf': len(rels),
+                 'vadnych': len(nacti_vadne(self.casti / f'{stem}.{krok}-vadne'))}))
+            try:   # stará .chyba (nový pokus podle _konecna_chyba)
+                (self.casti / f'{stem}.chyba').unlink()
+            except FileNotFoundError:
+                pass
         with self._zamek:
             self.hotove.append(stem)
         return 'ok'
