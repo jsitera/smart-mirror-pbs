@@ -64,6 +64,10 @@ def je_pretizeni(radek: str) -> bool:
 # z méně než 3/4, klient vedle zabere další část s volným souběhem; nejvýš MAX_CASTI naráz.
 MAX_CASTI = 2
 KONTROLA_S = 30
+# Volná část není, ale jiné úlohy drží živé zabrání: klient neskončí a jednou za CEKANI_NA_CIZI_S zkusí
+# části převzít (uvolní je konec walltime, nebo po CERSTVOST_S zabrání spadlé úlohy). Vánoce 2026:
+# nové klienty šlo poslat jen předem, části starých se uvolnily až později.
+CEKANI_NA_CIZI_S = 300
 # Archivatorium (OCR) zapíše po každém dokončeném PDF (úspěch, chyba i zastavení) tento řádek.
 ZNACKA_DOKUMENTU = b'OCR cumulative timing:'
 # ... a po každé rozpoznané stránce tento (počet stránek klienta v hlášení, tempo na /llm-stav/).
@@ -452,7 +456,8 @@ class Klient:
                  rezerva_s: float = REZERVA_S, min_zbyva_s: float = MIN_ZBYVA_S, hlaseni_s: float = HLASENI_S,
                  cekani_na_ukonceni_s: float = CEKANI_NA_UKONCENI_S,
                  cekani_pri_pretizeni_s: float = CEKANI_PRI_PRETIZENI_S,
-                 max_casti: int = MAX_CASTI, kontrola_s: float = KONTROLA_S, hlaseni_url=None,
+                 max_casti: int = MAX_CASTI, kontrola_s: float = KONTROLA_S,
+                 cekani_na_cizi_s: float = CEKANI_NA_CIZI_S, hlaseni_url=None,
                  prehled_s: float = PREHLED_S, vadnych_podil: float = MAX_VADNYCH_PODIL):
         self.vstup, self.ocr, self.meta = projekt / dataset, projekt / f'{dataset}_ocr', projekt / f'{dataset}_metadata'
         prac = projekt / 'zpracovani' / dataset
@@ -464,7 +469,7 @@ class Klient:
         self.cekani_na_ukonceni_s, self.cekani_pri_pretizeni_s = cekani_na_ukonceni_s, cekani_pri_pretizeni_s
         self.pretizeni = 0
         self.dataset = dataset
-        self.max_casti, self.kontrola_s = max_casti, kontrola_s
+        self.max_casti, self.kontrola_s, self.cekani_na_cizi_s = max_casti, kontrola_s, cekani_na_cizi_s
         self.vadnych_podil = vadnych_podil
         self._vadne: dict = {}       # (část, krok) → (popis chyb dokumentů, jen vadné?) posledního běhu kroku
         # None: z url (produkce), '': hlášení na proxy vypnuté (testy)
@@ -522,6 +527,17 @@ class Klient:
             if zabor is not None:
                 return txt, zabor
         return None
+
+    def _cizi_rozpracovane(self) -> bool:
+        """Drží jiná úloha živé zabrání části, kterou by tento klient ještě mohl zpracovat?"""
+        for txt in sorted(self.casti.glob('cast-*.txt')):
+            stem = txt.stem
+            if stem in self.neuspesne or (self.casti / f'{stem}.metadata-hotovo').exists() \
+                    or self._konecna_chyba(stem):
+                continue
+            if self._zivy(self.casti / f'{stem}.zabrano'):
+                return True
+        return False
 
     def _konecna_chyba(self, stem: str) -> bool:
         """Část s .chyba se už nezkouší. Výjimka: .chyba starší verze (bez počtu vadných, před pravidlem
@@ -873,9 +889,10 @@ class Klient:
                         if dalsi is not None:
                             behy.append(self._spust(*dalsi, soubeh=soubeh))
                             continue
-                        if not behy:
-                            break
                 if not behy:
+                    if zabirat and self._cizi_rozpracovane():
+                        self._zmena.wait(self.cekani_na_cizi_s)
+                        continue
                     break
                 self._zmena.wait(self.kontrola_s)
         finally:
